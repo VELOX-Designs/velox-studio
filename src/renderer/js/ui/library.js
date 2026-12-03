@@ -377,6 +377,7 @@ function aiTab(body) {
     el('button', { class: 'nr-btn', onclick: () => run('neuralRender') }, el('span', { class: 'dlss-t' }, '✦ Neural Rendering'), el('span', { class: 'dlss-s' }, L('Generative KI malt jedes Bild realistischer – Stärke einstellbar (auch GTA)', 'Generative AI repaints every frame more realistically – adjustable (incl. GTA)'))),
     el('button', { class: 'dlss-btn', onclick: () => run('dlss5') }, el('span', { class: 'dlss-t' }, '⚡ DLSS5'), el('span', { class: 'dlss-s' }, L('KI-Realismus: Gesichter, Autos, Umgebung – Stärke einstellbar', 'AI realism: faces, cars, surroundings – adjustable strength'))),
     el('h4', {}, L('Automatisch editieren', 'Automatic editing')),
+    item('🥁', 'Beat-Cutter', L('Song analysieren → Schnitt auf jedem Beat, Takt oder Kick; Clips automatisch einsetzen', 'Analyse the song → cut on every beat, bar or kick; fill clips automatically'), 'beatCutDialog'),
     item('✨', 'Auto-Edit', L('Komplettes Edit aus Clips + Musik (Beats, Velocity, Übergänge, Looks)', 'Full edit from clips + music (beats, velocity, transitions, looks)'), 'autoEditDialog'),
     item('🎵', L('Beats erkennen', 'Detect beats'), L('Marker auf jeden Beat des Musikclips', 'Markers on every beat of the music clip'), 'aiBeats'),
     item('✂', L('Auf Beats schneiden', 'Cut to beats'), L('Ausgewählte Clips an Beat-Markern teilen', 'Split selected clips at beat markers'), 'aiCutToBeats'),

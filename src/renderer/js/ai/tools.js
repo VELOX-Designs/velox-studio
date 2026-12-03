@@ -78,17 +78,21 @@ export async function detectBeats(file, start = 0, len = 0) {
   let bestPhase = 0, bestScore = -1;
   for (let ph = 0; ph < bestLag; ph += 0.5) { let s = 0; for (let t = ph; t < n; t += bestLag) s += interp(env, t); if (s > bestScore) { bestScore = s; bestPhase = ph; } }
   // local refinement of every beat (±60ms)
-  const beats = [];
+  const beats = [], strengths = [], levels = [];
   for (let t = bestPhase; t < n; t += bestLag) {
     let bt = t, bv = -1;
     for (let d = -3; d <= 3; d++) { const v = env[Math.round(t + d)] || 0; if (v > bv) { bv = v; bt = t + d; } }
-    beats.push(start + bt / fpsE + win / sr);
+    beats.push(start + bt / fpsE + win / sr); strengths.push(bv);
+    // loudness of the beat interval (RMS) – drives "dynamic" cutting (fast in drops, slow in calm parts)
+    const a0 = Math.max(0, Math.round(bt * hop)), a1 = Math.min(pcm.length, Math.round((bt + bestLag) * hop)); let e = 0;
+    for (let k = a0; k < a1; k += 4) e += pcm[k] * pcm[k];
+    levels.push(Math.sqrt(e / Math.max(1, (a1 - a0) / 4)));
   }
   // strong onsets (drops/hits)
   const onsets = [];
   const thr = [...env].sort((a, b) => b - a)[Math.floor(n * 0.03)] || 0;
   for (let i = 1; i < n - 1; i++) if (env[i] > thr && env[i] >= env[i - 1] && env[i] >= env[i + 1]) { const ot = start + i / fpsE + win / sr; if (!onsets.length || ot - onsets[onsets.length - 1] > 0.25) onsets.push(ot); }
-  return { bpm: Math.round(bpm * 10) / 10, beats, onsets };
+  return { bpm: Math.round(bpm * 10) / 10, beats, onsets, strengths, levels };
 }
 function interp(a, x) { const i = Math.floor(x), f = x - i; return (a[i] || 0) * (1 - f) + (a[i + 1] || 0) * f; }
 

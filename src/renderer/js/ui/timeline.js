@@ -203,7 +203,7 @@ function drawNow() {
   }
   g.restore();
   // markers on tracks
-  for (const m of P.markers) { const x = t2x(m.t); g.fillStyle = (m.color || '#ffb547') + '55'; g.fillRect(x, RULER, 1, H); }
+  for (const m of P.markers) { const x = t2x(m.t); g.fillStyle = (m.color || '#ffb547') + (m.beat ? '40' : '55'); g.fillRect(x, RULER, 1, H); }
   // razor hover
   if (tl.tool === 'razor' && tl.hover?.x != null) { g.fillStyle = '#ff5470'; g.fillRect(tl.hover.x, RULER, 1, H); }
   // snap line
@@ -243,6 +243,7 @@ function drawRuler(g) {
   if (P.inPoint != null) { const x = t2x(P.inPoint); g.fillStyle = '#1ec8d4'; g.fillRect(x, 0, 2, RULER); g.fillText('IN', x + 4, 17); }
   if (P.outPoint != null) { const x = t2x(P.outPoint); g.fillStyle = '#1ec8d4'; g.fillRect(x - 2, 0, 2, RULER); g.fillText('OUT', x - 26, 17); }
   for (const m of P.markers) {
+    if (m.beat) { const x = t2x(m.t); g.fillStyle = m.color || '#1ec8d4'; g.fillRect(Math.round(x) - 1, RULER - 11, 2, 9); continue; }
     const x = t2x(m.t); g.fillStyle = m.color || '#ffb547';
     g.beginPath(); g.moveTo(x - 5, 18); g.lineTo(x + 5, 18); g.lineTo(x + 5, 25); g.lineTo(x, 29); g.lineTo(x - 5, 25); g.closePath(); g.fill();
     if (m.name) { g.fillStyle = '#ffd9a0'; g.fillText(m.name, x + 7, 18); }
@@ -836,6 +837,7 @@ function buildToolbar() {
     b('⌖', L('Einrasten', 'Snapping'), 'toggleSnap', settings.snapping),
     b('🔗', L('Video+Audio zusammen auswählen', 'Linked selection'), 'toggleLinkedSel', tl.linkedSel),
     el('div', { class: 'sep' }),
+    tb('🥁', 'Beat-Cut', L('Auf die Beats schneiden (Strg+B)', 'Cut to the beats (Ctrl+B)'), 'beatCutDialog', 'accent2'),
     tb('✨', 'Auto-Edit', L('Automatisch schneiden (KI)', 'Automatic edit (AI)'), 'autoEditDialog', 'accent2'),
     el('div', { class: 'spacer' }),
     b('+V', L('Videospur hinzufügen', 'Add video track'), 'addVideoTrack', false, 'adv'),
