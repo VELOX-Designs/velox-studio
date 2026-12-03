@@ -1,7 +1,7 @@
 {
   "name": "velox-studio",
   "productName": "VELOX Studio",
-  "version": "0.4.13",
+  "version": "0.5.0",
   "description": "VELOX Studio â€“ eigenes Videoschnittprogramm mit GPU-Effekten, 3D, KI und Auto-Edit",
   "main": "src/main/main.js",
   "scripts": {
@@ -15,6 +15,7 @@
     "electron-builder": "^26.18.0"
   },
   "dependencies": {
+    "@huggingface/tokenizers": "^0.2.0",
     "electron-updater": "^6.8.11",
     "onnxruntime-node": "^1.31.1"
   },
@@ -45,6 +46,7 @@
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",
       "node_modules/onnxruntime-common/**",
+      "node_modules/@huggingface/tokenizers/**",
       "src/neural/**",
       "tools/**",
       "plugins/**"

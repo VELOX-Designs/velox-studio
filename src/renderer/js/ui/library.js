@@ -199,6 +199,7 @@ function audioTab(body) {
     el('button', { class: 'btn small', onclick: async () => { const r = await ipcRenderer.invoke('dialog:open', { properties: ['openDirectory'] }); if (!r.canceled) { setSetting('libraryFolders', [...new Set([...settings.libraryFolders, r.filePaths[0]])]); renderBody(); } } }, '+ ' + L('Musik-Ordner hinzufügen', 'Add music folder')),
     el('button', { class: 'btn small', onclick: () => run('aiTTS') }, '🗣 ' + L('Text-zu-Sprache', 'Text to speech'))));
   body.appendChild(host);
+  import('../ai/musiclib.js').then((ml) => { const s = ml.onlineSection(); body.insertBefore(s.el, host); s.search(); }).catch((e) => console.warn(e));
   host.appendChild(el('h4', {}, L('Soundeffekte (' + (SFX.length + SFX2.length) + ', eingebaut & lizenzfrei)', 'Sound effects (built-in, royalty-free)')));
   const list = el('div', {}); host.appendChild(list);
   list.appendChild(el('div', { class: 'muted' }, L('Lade…', 'Loading…')));
@@ -377,6 +378,10 @@ function aiTab(body) {
     el('button', { class: 'nr-btn', onclick: () => run('neuralRender') }, el('span', { class: 'dlss-t' }, '✦ Neural Rendering'), el('span', { class: 'dlss-s' }, L('Generative KI malt jedes Bild realistischer – Stärke einstellbar (auch GTA)', 'Generative AI repaints every frame more realistically – adjustable (incl. GTA)'))),
     el('button', { class: 'dlss-btn', onclick: () => run('dlss5') }, el('span', { class: 'dlss-t' }, '⚡ DLSS5'), el('span', { class: 'dlss-s' }, L('KI-Realismus: Gesichter, Autos, Umgebung – Stärke einstellbar', 'AI realism: faces, cars, surroundings – adjustable strength'))),
     el('h4', {}, L('Automatisch editieren', 'Automatic editing')),
+    item('🎚', L('Song zerlegen (Stems)', 'Split song (stems)'), L('Gesang, Drums, Bass, Rest einzeln – KI, lokal', 'Vocals, drums, bass, other separately – AI, local'), 'aiStemsDialog'),
+    item('🔍', L('Auto-Zoom auf den Beat', 'Auto zoom on the beat'), L('Punch-ins, Puls, Drop-Hits und Shakes genau auf die Beats', 'Punch-ins, pulses, drop hits and shakes on the beats'), 'autoZoomDialog'),
+    item('✂', L('KI-Ausschneiden (Objekt per Klick)', 'AI cutout (click the object)'), L('Auto/Person anklicken → folgt durch den Clip, Text dahinter möglich', 'Click a car/person → follows through the clip'), 'aiRotoDialog'),
+    item('📝', L('Text-Schnitt', 'Text-based editing'), L('Wörter löschen = schneiden, Füllwörter & Pausen raus', 'Delete words = cut, remove fillers & pauses'), 'textEditDialog'),
     item('🥁', 'Beat-Cutter', L('Song analysieren → Schnitt auf jedem Beat, Takt oder Kick; Clips automatisch einsetzen', 'Analyse the song → cut on every beat, bar or kick; fill clips automatically'), 'beatCutDialog'),
     item('✨', 'Auto-Edit', L('Komplettes Edit aus Clips + Musik (Beats, Velocity, Übergänge, Looks)', 'Full edit from clips + music (beats, velocity, transitions, looks)'), 'autoEditDialog'),
     item('🎵', L('Beats erkennen', 'Detect beats'), L('Marker auf jeden Beat des Musikclips', 'Markers on every beat of the music clip'), 'aiBeats'),
@@ -404,7 +409,8 @@ function aiTab(body) {
     item('📦', L('KI-Modelle verwalten', 'Manage AI models'), L('Installieren / Status', 'Install / status'), 'aiModels'),
     el('h4', {}, L('Audio & Sprache', 'Audio & speech')),
     item('💬', L('Automatische Untertitel', 'Auto subtitles'), L('Sprache → animierte Untertitel (Whisper, lokal)', 'Speech → animated captions (Whisper, local)'), 'aiSubtitles'),
-    item('🗣', L('Text-zu-Sprache', 'Text to speech'), L('Windows-Stimmen (DE/EN), lokal', 'Windows voices, local'), 'aiTTS'),
+    item('🗣', L('Text-zu-Sprache', 'Text to speech'), L('Natürliche KI-Stimmen (Thorsten, Kerstin, Englisch) + Windows-Stimmen, lokal', 'Natural AI voices + Windows voices, local'), 'aiTTS'),
+    item('🌐', L('Untertitel übersetzen', 'Translate captions'), L('Deutsch ↔ Englisch, lokal, Wort-Animation bleibt', 'German ↔ English, local'), 'translateCaptionsDialog'),
     item('🎙', L('Audio verbessern', 'Enhance audio'), L('Rauschen, EQ, Kompression, Lautheit', 'Noise, EQ, compression, loudness'), 'aiEnhanceAudio'),
     el('h4', {}, L('Steuerung durch KI-Assistenten', 'Control by AI assistants')),
     item('🤖', L('Automations-API', 'Automation API'), L('Claude & Skripte können VELOX fernsteuern (HTTP + MCP)', 'Claude & scripts can drive VELOX (HTTP + MCP)'), 'showApiInfo'),

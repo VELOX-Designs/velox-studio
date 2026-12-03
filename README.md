@@ -38,6 +38,13 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | 🧩 **Vorlagen** | **Vorlagen Eigene** (nachgebaut aus echten Edits) + 177 TikTok-/Cinematic-Vorlagen (Car Edits, Blaulicht, Hype, Gaming/RP …) – **auch ein einziges langes Video reicht, die KI sucht die besten Stellen**. Eigene Vorlagen aus deinem Edit oder aus einem fertigen Video (Schnitte 1:1) |
 | 🌀 **Übergänge** | **1100+** GPU-Übergänge, die die Clips verschmelzen – Länge frei einstellbar |
 | 🎨 **Effekte & Farbe** | 185 Effekte, Filter/Looks, Farbräder, Kurven, LUTs, 3D-Ebenen mit Kamera, Keyframes & Graph-Editor |
+| 🎚 **Song-Stems** | KI zerlegt Songs in Gesang, Drums, Bass, Rest (+ Instrumental) – lokal (HT-Demucs) |
+| ✂ **KI-Ausschneiden** | Auto oder Person anklicken → folgt durch den ganzen Clip, als eigene Ebene (Text dahinter, Hintergrund unscharf) |
+| 📝 **Text-Schnitt** | Wortgenaue Spracherkennung (whisper.cpp): Wörter löschen = schneiden, Füllwörter & Pausen raus |
+| 🔍 **Auto-Zoom** | Punch-ins, Puls, Drop-Hits und Shakes genau auf den Beat |
+| 🌐 **Online-Musik & Sounds** | Lizenzfreie Songs und Effekte suchen, anhören, einfügen (Openverse) – Credits automatisch |
+| 🐢 **Optical-Flow-Zeitlupe** | Zwischenbilder als Clip-Einstellung: KI (RIFE) oder Frame-Blending, Timing bleibt |
+| 🗣 **KI-Stimmen & Übersetzen** | Natürliche Stimmen (Piper: Thorsten, Kerstin, Englisch) und Untertitel Deutsch ↔ Englisch – alles lokal |
 | 🥁 **Beat-Cutter** | Song analysieren → Schnitt auf jedem Beat, Takt, Kick oder dynamisch (schnell im Drop); Clips automatisch an die besten Stellen setzen oder eigenes Video an den Beats schneiden, Beat-Raster zum Einrasten |
 | ⚡ **Tempo & Audio** | Velocity/Speed-Ramps, KI-Zeitlupe, Stimm-Effekte, Mixer, Beat-Erkennung, Soundeffekte-Bibliothek |
 | 🧠 **KI (lokal)** | **Neural Rendering** (generativ realistischer, Stärke bis „GTA“), DLSS5, Hochskalieren, Gesichter, Hintergrund entfernen, Auto-Edit |

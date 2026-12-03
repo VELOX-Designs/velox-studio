@@ -201,6 +201,7 @@ function textPanel(c, lt) {
       colorProp({ label: L('Box-Farbe', 'Box colour'), obj: t, key: 'hiBg', ltFn: lt }),
       c.caption ? el('div', { class: 'muted', style: { fontSize: '11px', margin: '6px 0 2px' } }, L('Stil für ALLE Untertitel:', 'Style for ALL captions:')) : null,
       c.caption ? el('div', { class: 'chips' }, ...(window.__capPresets || []).map((p) => el('span', { class: 'chip' + (c.caption.preset === p.id ? ' on' : ''), onclick: () => run('captionStyle', { preset: p.id }) }, p.name))) : null,
+      c.caption ? el('button', { class: 'btn small', style: { margin: '6px 0' }, onclick: () => run('translateCaptionsDialog') }, '🌐 ' + L('Untertitel übersetzen…', 'Translate captions…')) : null,
       c.caption ? el('div', { class: 'chips' }, ...[['bottom', L('Unten', 'Bottom')], ['center', L('Mitte', 'Center')], ['top', L('Oben', 'Top')]].map(([k, n]) => el('span', { class: 'chip' + (c.caption.pos === k ? ' on' : ''), onclick: () => run('captionStyle', { pos: k }) }, '⇕ ' + n))) : null]) : null,
     section(L('Schrift', 'Font'), [
       selectProp({ label: L('Schriftart', 'Font'), value: t.font, options: [...new Set([t.font, ...fonts])].map((f) => [f, f]), onChange: set('font') }), fontRow,
@@ -356,7 +357,9 @@ function speedPanel(c, lt) {
         boolProp({ label: L('Rückwärts', 'Reverse'), value: c.reverse, onChange: () => run('reverse') }),
       ),
       c.type === 'audio' ? boolProp({ label: L('Tonhöhe ändern', 'Change pitch'), value: c.audio?.pitchShift, onChange: (v) => store.edit('Pitch', () => { c.audio.pitchShift = v; }) }) : null,
-      el('button', { class: 'btn small', onclick: () => run('freezeFrame') }, '❄ ' + L('Standbild am Playhead', 'Freeze frame at playhead'))]),
+      el('button', { class: 'btn small', onclick: () => run('freezeFrame') }, '❄ ' + L('Standbild am Playhead', 'Freeze frame at playhead')),
+      c.type === 'video' ? selectProp({ label: L('Zwischenbilder (Zeitlupe)', 'Frame interpolation (slow-mo)'), value: c.flow?.kind || 'off', options: [['off', L('Aus (Original-Bilder)', 'Off (original frames)')], ['blend', L('Frame-Blending (schnell)', 'Frame blending (fast)')], ['ai', L('KI Optical Flow (butterweich)', 'AI optical flow (silky)')]], onChange: (v) => run('setFlow', { clipId: c.id, kind: v }).catch((e) => toast(e.message, 'err')) }) : null,
+      c.flow ? el('div', { class: 'muted', style: { fontSize: '11px' } }, L(`Aktiv: ${c.flow.kind === 'ai' ? 'KI' : 'Blending'} ×${c.flow.factor} – bei neuer Geschwindigkeit erneut wählen`, `Active: ×${c.flow.factor}`)) : null]),
     section(L('Speed Ramping / Velocity', 'Speed ramping / velocity'), [
       el('div', { class: 'chips', style: { marginBottom: '6px' } }, ...Object.entries(VELOCITY_PRESETS).map(([k, v]) => el('span', { class: 'chip', onclick: () => run('velocityPreset', { preset: k }) }, v.name)),
         el('span', { class: 'chip', onclick: () => run('velocityPreset', { preset: 'none' }) }, L('Zurücksetzen', 'Reset'))),
@@ -412,8 +415,11 @@ function aiPanel(c, lt) {
       b(L('Stimme isolieren (neuronal)', 'Isolate voice (neural)'), 'aiVoiceIsolate'),
       b(L('Beats erkennen → Marker', 'Detect beats → markers'), 'aiBeats'),
       b(L('Highlights finden', 'Find highlights'), 'aiHighlights'),
-      b(L('Automatische Untertitel', 'Auto subtitles'), 'aiSubtitles')]),
+      b(L('Automatische Untertitel', 'Auto subtitles'), 'aiSubtitles'),
+      b('📝 ' + L('Text-Schnitt (Wörter löschen)…', 'Text-based editing…'), 'textEditDialog'),
+      c.type === 'audio' ? b('🎚 ' + L('Song zerlegen (Stems)…', 'Split song (stems)…'), 'aiStemsDialog') : null]),
     isVid ? section(L('Tracking & Stabilisierung', 'Tracking & stabilization'), [
+      b('✂ ' + L('KI-Ausschneiden (Objekt per Klick)…', 'AI cutout (click the object)…'), 'aiRotoDialog'),
       b('🙈 ' + L('Gesichter automatisch zensieren…', 'Auto-censor faces…'), 'censorFacesDialog'),
       b('▦ ' + L('Objekt zensieren / Tracking-Maske…', 'Censor object / tracked mask…'), 'censorObject'),
       b(L('Objekt verfolgen (Bereich wählen)…', 'Track object (select region)…'), 'aiTrack'),

@@ -21,13 +21,14 @@ async function session(file) {
 }
 
 // ------------------------------------------------------------------ ffmpeg IO
-function reader(file, start, dur, w, h, fps) {
+function reader(file, start, dur, w, h, fps, extraVf = '') {
   const args = ['-hide_banner', '-v', 'error'];
   if (start) args.push('-ss', String(start));
   if (/\.webm$/i.test(file)) args.push('-c:v', 'libvpx-vp9');
+  if (dur && extraVf.includes('reverse')) args.push('-t', String(dur)); // reverse needs a bounded INPUT (else it buffers to EOF)
   args.push('-i', file);
-  if (dur) args.push('-t', String(dur));
-  args.push('-an', '-vf', `fps=${fps}${w ? `,scale=${w}:${h}:flags=bicubic` : ''}`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1');
+  if (dur && !extraVf.includes('reverse')) args.push('-t', String(dur));
+  args.push('-an', '-vf', `fps=${fps}${w ? `,scale=${w}:${h}:flags=bicubic` : ''}${extraVf}`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1');
   const p = spawn(FF, args, { windowsHide: true });
   const fsz = w * h * 4; let bufs = [], len = 0, waiters = [], ended = false;
   p.stdout.on('data', (d) => { bufs.push(d); len += d.length; if (len > fsz * 4) p.stdout.pause(); waiters.splice(0).forEach((f) => f()); });
@@ -155,7 +156,196 @@ async function matte(sess, rgba, w, h, kind) {
 }
 
 // ------------------------------------------------------------------ main
+// ------------------------------------------------------------------ song stems (HT-Demucs: drums, bass, other, vocals)
+async function decodeStereo44(file, start, dur) {
+  return new Promise((res, rej) => {
+    const args = ['-hide_banner', '-v', 'error']; if (start) args.push('-ss', String(start)); args.push('-i', file); if (dur) args.push('-t', String(dur));
+    args.push('-vn', '-ac', '2', '-ar', '44100', '-f', 'f32le', 'pipe:1');
+    const p = spawn(FF, args, { windowsHide: true }); const ch = []; p.stdout.on('data', (d) => ch.push(d)); p.on('error', rej);
+    p.on('close', () => { const b = Buffer.concat(ch); res(new Float32Array(b.buffer, b.byteOffset, Math.floor(b.length / 4))); });
+  });
+}
+function writeWav(file, L, R) {
+  const n = L.length, b = Buffer.alloc(44 + n * 8);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(3, 20); b.writeUInt16LE(2, 22);
+  b.writeUInt32LE(44100, 24); b.writeUInt32LE(44100 * 8, 28); b.writeUInt16LE(8, 32); b.writeUInt16LE(32, 34); b.write('data', 36); b.writeUInt32LE(n * 8, 40);
+  for (let i = 0; i < n; i++) { b.writeFloatLE(L[i], 44 + i * 8); b.writeFloatLE(R[i], 48 + i * 8); }
+  fs.writeFileSync(file, b);
+}
+async function runStems() {
+  // DirectML with full graph fusion runs out of memory on this model → GPU with basic optimisation, then CPU
+  let sess = null;
+  const mk = async (eps, lvl) => { const s = await ort.InferenceSession.create(cfg.models.demucs, { executionProviders: eps, graphOptimizationLevel: lvl }); s.__ep = eps[0]; return s; };
+  const probe = async (s) => { await s.run({ [s.inputNames[0]]: new ort.Tensor('float32', new Float32Array(2 * 343980), [1, 2, 343980]) }); return s; };
+  for (const [eps, lvl] of [[['dml'], 'basic'], [['cpu'], 'all']]) { try { sess = await probe(await mk(eps, lvl)); break; } catch (e) { log('PROGRESS 0', 'GPU-Modus nicht möglich, nehme ' + (eps[0] === 'dml' ? 'CPU' : '?')); if (eps[0] === 'cpu') throw e; } }
+  log('PROGRESS 0.01', `Song wird zerlegt (${sess.__ep === 'dml' ? 'Grafikkarte' : 'Prozessor'}) …`);
+  const inter = await decodeStereo44(cfg.input, cfg.start || 0, cfg.duration || 0);
+  const total = inter.length / 2 | 0; if (total < 4410) throw new Error('Audio zu kurz oder nicht lesbar');
+  const N = 343980, ov = N >> 2, stride = N - ov, trans = ov;
+  const win = new Float32Array(N).fill(1); for (let i = 0; i < trans; i++) { const f = i / (trans - 1); win[i] = f; win[N - 1 - i] = f; }
+  const out = Array.from({ length: 4 }, () => [new Float32Array(total), new Float32Array(total)]); const wsum = new Float32Array(total);
+  const chunks = Math.max(1, Math.ceil(total / stride)); const t0 = Date.now();
+  for (let c = 0; c < chunks; c++) {
+    const st = c * stride; if (st >= total) break; const len = Math.min(N, total - st);
+    const x = new Float32Array(2 * N); for (let i = 0; i < len; i++) { x[i] = inter[(st + i) * 2]; x[N + i] = inter[(st + i) * 2 + 1]; }
+    const r = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', x, [1, 2, N]) });
+    const y = r[sess.outputNames[0]].data; // [1,4,2,N]
+    for (let s = 0; s < 4; s++) for (let chn = 0; chn < 2; chn++) { const o = out[s][chn], base = (s * 2 + chn) * N; for (let i = 0; i < len; i++) o[st + i] += y[base + i] * win[i]; }
+    for (let i = 0; i < len; i++) wsum[st + i] += win[i];
+    const el = (Date.now() - t0) / 1000; log('PROGRESS', ((c + 1) / chunks * 0.95).toFixed(4), `Teil ${c + 1}/${chunks} · Rest ${Math.ceil((chunks - c - 1) * el / (c + 1))} s`);
+  }
+  for (let i = 0; i < total; i++) { const w = Math.max(wsum[i], 1e-8); for (let s = 0; s < 4; s++) { out[s][0][i] /= w; out[s][1][i] /= w; } }
+  const names = ['drums', 'bass', 'other', 'vocals']; fs.mkdirSync(cfg.output, { recursive: true });
+  names.forEach((n, s) => writeWav(path.join(cfg.output, n + '.wav'), out[s][0], out[s][1]));
+  // instrumental = everything but vocals
+  const iL = new Float32Array(total), iR = new Float32Array(total); for (let s = 0; s < 3; s++) for (let i = 0; i < total; i++) { iL[i] += out[s][0][i]; iR[i] += out[s][1][i]; }
+  writeWav(path.join(cfg.output, 'instrumental.wav'), iL, iR);
+  log('DONE', cfg.output); process.exit(0);
+}
+
+// ------------------------------------------------------------------ AI rotoscoping (SlimSAM): points → mask that follows the object
+const SAM_MEAN = [0.485, 0.456, 0.406], SAM_STD = [0.229, 0.224, 0.225];
+async function samEmbed(enc, rgba, sw, sh) {
+  const px = new Float32Array(3 * 1024 * 1024);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { const i = (y * sw + x) * 4, o = y * 1024 + x; for (let c = 0; c < 3; c++) px[c * 1048576 + o] = (rgba[i + c] / 255 - SAM_MEAN[c]) / SAM_STD[c]; }
+  const r = await enc.run({ pixel_values: new ort.Tensor('float32', px, [1, 3, 1024, 1024]) });
+  return r;
+}
+async function samMask(dec, emb, pts, ref = null) { // pts in SAM pixel coords [{x,y,l}]
+  const P = new Float32Array(pts.length * 2), Lb = new BigInt64Array(pts.length);
+  pts.forEach((p, i) => { P[i * 2] = p.x; P[i * 2 + 1] = p.y; Lb[i] = BigInt(p.l); });
+  const r = await dec.run({ input_points: new ort.Tensor('float32', P, [1, 1, pts.length, 2]), input_labels: new ort.Tensor('int64', Lb, [1, 1, pts.length]), image_embeddings: emb.image_embeddings, image_positional_embeddings: emb.image_positional_embeddings });
+  // pick the mask that contains every positive point and none of the negatives; ties → higher IoU, then bigger
+  const iou = r.iou_scores.data, pm = r.pred_masks.data; let best = 0, bs = -1e9;
+  for (let k = 0; k < 3; k++) {
+    const at = (p) => pm[k * 65536 + Math.min(255, Math.max(0, Math.floor(p.y / 4))) * 256 + Math.min(255, Math.max(0, Math.floor(p.x / 4)))] > 0;
+    let area = 0; for (let i = 0; i < 65536; i++) if (pm[k * 65536 + i] > 0) area++;
+    const ok = pts.filter((p) => (p.l ? at(p) : !at(p))).length;
+    let sc = ok * 10 + iou[k] + area / 65536 * 0.5;
+    if (ref) { let inter = 0, uni = 0; for (let i = 0; i < 65536; i++) { const a = pm[k * 65536 + i] > 0, b = ref[i] > 0; if (a && b) inter++; if (a || b) uni++; } sc = (uni ? inter / uni : 0) * 20 + iou[k]; } // stay consistent with the previous frame
+    if (sc > bs) { bs = sc; best = k; }
+  }
+  return { logits: r.pred_masks.data.slice(best * 65536, (best + 1) * 65536), score: iou[best] };
+}
+// next-frame prompts from a mask: deepest interior point (+ centroid if inside)
+function promptsFromMask(lg, vw, vh, scale) {
+  let sx = 0, sy = 0, n = 0; const inside = (x, y) => lg[y * 256 + x] > 0;
+  for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) if (inside(x, y)) { sx += x; sy += y; n++; }
+  if (n < 6) return null;
+  // chamfer distance inside the mask → deepest point
+  const D = new Float32Array(256 * 256); for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) D[y * 256 + x] = inside(x, y) ? 1e9 : 0;
+  for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) { const i = y * 256 + x; if (!D[i]) continue; D[i] = Math.min(D[i], (x ? D[i - 1] : 0) + 1, (y ? D[i - 256] : 0) + 1); }
+  for (let y = vh - 1; y >= 0; y--) for (let x = vw - 1; x >= 0; x--) { const i = y * 256 + x; if (!D[i]) continue; D[i] = Math.min(D[i], (x < vw - 1 ? D[i + 1] : 0) + 1, (y < vh - 1 ? D[i + 256] : 0) + 1); }
+  // bbox of the mask, then the deepest interior point in the top / middle / bottom third (covers the whole object)
+  let x0 = 256, y0 = 256, x1 = 0, y1 = 0; for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) if (inside(x, y)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const pts = []; const bh = y1 - y0 + 1;
+  for (let b = 0; b < 3; b++) { const ya = y0 + Math.floor((bh * b) / 3), yb = y0 + Math.floor((bh * (b + 1)) / 3); let bi = -1, bd = 1.5;
+    for (let y = ya; y < yb; y++) for (let x = x0; x <= x1; x++) { const d = D[y * 256 + x]; if (d > bd) { bd = d; bi = y * 256 + x; } }
+    if (bi >= 0) pts.push({ x: ((bi % 256) + 0.5) * 4, y: (Math.floor(bi / 256) + 0.5) * 4, l: 1 }); }
+  if (!pts.length) return null;
+  // negative points just outside the box keep the mask from swallowing neighbours / background
+  const mx = Math.max(3, (x1 - x0) * 0.18), my = Math.max(3, (y1 - y0) * 0.12);
+  for (const [nx, ny] of [[x0 - mx, (y0 + y1) / 2], [x1 + mx, (y0 + y1) / 2], [(x0 + x1) / 2, y0 - my]]) { const ix = Math.round(nx), iy = Math.round(ny); if (ix >= 0 && iy >= 0 && ix < vw && iy < vh && !inside(ix, iy)) pts.push({ x: (ix + 0.5) * 4, y: (iy + 0.5) * 4, l: 0 }); }
+  return { pts, area: n };
+}
+async function runRoto() {
+  const info = await probeSize(cfg.input); if (!info) throw new Error('Video nicht lesbar');
+  const enc = await session(cfg.models.samEnc), dec = await session(cfg.models.samDec);
+  const W = info.w & ~1, H = info.h & ~1, fps = cfg.fps || info.fps || 30, start = cfg.start || 0, dur = cfg.duration || Math.max(0.04, info.dur - start);
+  const sc = 1024 / Math.max(W, H), sw = Math.max(2, Math.round(W * sc)), sh = Math.max(2, Math.round(H * sc)), vw = Math.ceil(sw / 4), vh = Math.ceil(sh / 4);
+  const total = Math.max(1, Math.round(dur * fps)); const i0 = Math.max(0, Math.min(total - 1, Math.round(((cfg.t0 || 0) - start) * fps)));
+  const userPts = cfg.points.map((p) => ({ x: p.x * sw, y: p.y * sh, l: p.label ? 1 : 0 }));
+  const masks = new Array(total).fill(null); let done = 0; const t0 = Date.now();
+  const tick = (phase) => { done++; const el = (Date.now() - t0) / 1000; log('PROGRESS', (Math.min(1, done / total) * (cfg.preview ? 1 : 0.6)).toFixed(4), `${phase} ${done}/${total} · ${(done / el).toFixed(1)} fps`); };
+  // first frame (user prompt)
+  const first = reader(cfg.input, start + i0 / fps, 1.5 / fps, sw, sh, fps); const f0 = await first.next(); first.kill();
+  if (!f0) throw new Error('Frame nicht lesbar');
+  const m0 = await samMask(dec, await samEmbed(enc, f0, sw, sh), userPts); masks[i0] = m0.logits; tick('Objekt erkennen');
+  if (cfg.preview) { // single-frame preview: write mask PNG (frame size)
+    const out = Buffer.alloc(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const lx = Math.min(vw - 1, (x / W) * vw), ly = Math.min(vh - 1, (y / H) * vh); const v = m0.logits[(ly | 0) * 256 + (lx | 0)] > 0 ? 255 : 0; const i = (y * W + x) * 4; out[i] = 30; out[i + 1] = 200; out[i + 2] = 212; out[i + 3] = v ? 140 : 0; }
+    const p = spawn(FF, ['-hide_banner', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${W}x${H}`, '-i', 'pipe:0', '-frames:v', '1', cfg.output], { windowsHide: true }); p.stdin.end(out); await new Promise((r) => p.on('close', r));
+    log('DONE', cfg.output); process.exit(0);
+  }
+  const EMPTY = new Float32Array(65536).fill(-20);
+  const lumaDiff = (a, b) => { let d = 0, n = 0; for (let i = 0; i < a.length; i += 64) { d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]); n += 2; } return d / n; };
+  const propagate = async (rd, idxOf, prev) => {
+    let last = null, cut = false, refArea = 0; for (let i = 0; i < 65536; i++) if (prev[i] > 0) refArea++;
+    for (let k = 0; ; k++) {
+      const f = await rd.next(); if (!f) break;
+      if (last && lumaDiff(f, last) > 38) cut = true; // hard scene cut → the object is gone in this direction
+      last = f;
+      const idx = idxOf(k); if (idx < 0 || idx >= total || idx === i0) continue;
+      if (cut) { masks[idx] = EMPTY; tick('Verfolgen'); continue; }
+      const pr = promptsFromMask(prev, vw, vh, sc); if (!pr) { masks[idx] = prev; tick('Verfolgen'); continue; }
+      const m = await samMask(dec, await samEmbed(enc, f, sw, sh), pr.pts, prev);
+      let n = 0; for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) if (m.logits[y * 256 + x] > 0) n++;
+      if (n > refArea * 0.7 && n < refArea * 1.35) { prev = m.logits; refArea = refArea * 0.9 + n * 0.1; } // size may drift slowly, never jump (no growth into neighbours)
+      masks[idx] = prev; tick('Verfolgen');
+      if (cfg.debug) log('DBG', idx, 'pts', pr.pts.map((p) => (p.x / sw).toFixed(2) + ',' + (p.y / sh).toFixed(2)).join(' '), 'area', pr.area, '->', n, 'score', m.score.toFixed(2));
+    }
+  };
+  // forward from the click, then backward (reversed decode) to the clip start
+  await propagate(reader(cfg.input, start + i0 / fps, dur - i0 / fps, sw, sh, fps), (k) => i0 + k, m0.logits);
+  if (i0 > 0) await propagate(reader(cfg.input, start, i0 / fps, sw, sh, fps, ',reverse'), (k) => i0 - 1 - k, m0.logits);
+  for (let i = 0; i < total; i++) if (!masks[i]) masks[i] = masks[i - 1] || m0.logits;
+  // a frame with no object right after a cut: keep empty (EMPTY carries through)
+  // fill holes: background = negative cells reachable from the border; enclosed negatives belong to the object
+  const filled = new Map();
+  const fillHoles = (lg) => { if (lg === EMPTY) return lg; if (filled.has(lg)) return filled.get(lg); const out = Float32Array.from(lg); const seen = new Uint8Array(65536); const st = [];
+    for (let x = 0; x < vw; x++) { st.push(x, (vh - 1) * 256 + x); } for (let y = 0; y < vh; y++) { st.push(y * 256, y * 256 + vw - 1); }
+    while (st.length) { const i = st.pop(); if (seen[i] || lg[i] > 0) continue; seen[i] = 1; const x = i % 256, y = (i / 256) | 0; if (x > 0) st.push(i - 1); if (x < vw - 1) st.push(i + 1); if (y > 0) st.push(i - 256); if (y < vh - 1) st.push(i + 256); }
+    for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) { const i = y * 256 + x; if (lg[i] <= 0 && !seen[i]) out[i] = 3; }
+    filled.set(lg, out); return out; };
+  for (let i = 0; i < total; i++) masks[i] = fillHoles(masks[i]);
+  // final pass: full-res frames + upsampled soft mask → VP9 with alpha
+  let ow = W, oh = H; while (ow > 1920) { ow = Math.round(ow * 0.75) & ~1; oh = Math.round(oh * 0.75) & ~1; }
+  const rd = reader(cfg.input, start, dur, ow, oh, fps); const wr = writer(cfg.output, ow, oh, fps, { alpha: true });
+  const fx = vw / ow, fy = vh / oh; const feather = cfg.feather ?? 3;
+  for (let i = 0; i < total; i++) {
+    const f = await rd.next(); if (!f) break; const lg = masks[i];
+    for (let y = 0; y < oh; y++) { const ly = Math.max(0, Math.min(vh - 1.001, (y + 0.5) * fy - 0.5)), y0 = ly | 0, wy = ly - y0;
+      for (let x = 0; x < ow; x++) { const lx = Math.max(0, Math.min(vw - 1.001, (x + 0.5) * fx - 0.5)), x0 = lx | 0, wx = lx - x0;
+        const v = (lg[y0 * 256 + x0] * (1 - wx) + lg[y0 * 256 + x0 + 1] * wx) * (1 - wy) + (lg[(y0 + 1) * 256 + x0] * (1 - wx) + lg[(y0 + 1) * 256 + x0 + 1] * wx) * wy;
+        f[(y * ow + x) * 4 + 3] = 255 / (1 + Math.exp(-v * feather)); } }
+    await wr.write(f);
+    log('PROGRESS', (0.6 + 0.4 * (i + 1) / total).toFixed(4), `Ausschneiden ${i + 1}/${total}`);
+  }
+  rd.kill(); await wr.end();
+  log('DONE', cfg.output); process.exit(0);
+}
+
+// ------------------------------------------------------------------ translation (Marian / opus-mt, greedy)
+async function runTranslate() {
+  const { Tokenizer } = require(cfg.tokPath || '@huggingface/tokenizers');
+  const rd = (f) => JSON.parse(fs.readFileSync(path.join(cfg.model, f), 'utf8'));
+  const tok = new Tokenizer(rd('tokenizer.json'), rd('tokenizer_config.json')); const conf = rd('config.json');
+  const mk = (f) => ort.InferenceSession.create(path.join(cfg.model, 'onnx', f), { executionProviders: ['cpu'], graphOptimizationLevel: 'all' });
+  const enc = await mk('encoder_model_quantized.onnx'), dec = await mk('decoder_model_quantized.onnx');
+  const start = conf.decoder_start_token_id ?? conf.pad_token_id, eos = conf.eos_token_id ?? 0, pad = conf.pad_token_id;
+  const out = [];
+  for (let n = 0; n < cfg.texts.length; n++) {
+    const text = String(cfg.texts[n] || '').trim(); if (!text) { out.push(''); continue; }
+    const e = tok.encode(text); let ids = e.ids; if (ids[ids.length - 1] !== eos) ids = [...ids, eos];
+    const I = new ort.Tensor('int64', BigInt64Array.from(ids.map(BigInt)), [1, ids.length]), M = new ort.Tensor('int64', new BigInt64Array(ids.length).fill(1n), [1, ids.length]);
+    const h = (await enc.run({ input_ids: I, attention_mask: M })).last_hidden_state;
+    const gen = [start]; const maxLen = Math.min(256, ids.length * 3 + 10);
+    while (gen.length < maxLen) {
+      const r = await dec.run({ encoder_attention_mask: M, input_ids: new ort.Tensor('int64', BigInt64Array.from(gen.map(BigInt)), [1, gen.length]), encoder_hidden_states: h });
+      const V = r.logits.dims[2], L0 = r.logits.data, off = (gen.length - 1) * V; let best = 0, bv = -Infinity;
+      for (let v = 0; v < V; v++) { if (v === pad) continue; const x = L0[off + v]; if (x > bv) { bv = x; best = v; } }
+      if (best === eos) break; gen.push(best);
+      if (gen.length > 6 && gen.slice(-3).every((x) => x === gen[gen.length - 1])) break; // stop on loops
+    }
+    out.push(tok.decode(gen.slice(1), { skip_special_tokens: true }).trim());
+    log('PROGRESS', ((n + 1) / cfg.texts.length).toFixed(4), `Übersetze ${n + 1}/${cfg.texts.length}`);
+  }
+  fs.writeFileSync(cfg.output, JSON.stringify(out)); log('DONE', cfg.output); process.exit(0);
+}
+
 (async () => {
+  if (cfg.task === 'translate') return runTranslate();
+  if (cfg.task === 'stems') return runStems();
+  if (cfg.task === 'roto') return runRoto();
   const info = await probeSize(cfg.input);
   if (!info) throw new Error('Video nicht lesbar');
   const start = cfg.start || 0, dur = cfg.duration || Math.max(0.04, info.dur - start);

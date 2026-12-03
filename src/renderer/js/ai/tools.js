@@ -107,7 +107,7 @@ export async function loudnessCurve(m, winSec = 0.5) {
 
 // ------------------------------------------------------------------ whisper subtitles (FFmpeg whisper filter, whisper.cpp model)
 const WHISPER_MODELS = { base: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin', small: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin', 'large-v3-turbo': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin' };
-async function ensureWhisperModel() {
+export async function ensureWhisperModel() {
   if (settings.whisperModel && fs.existsSync(settings.whisperModel)) return settings.whisperModel;
   const dir = path.join(paths.userData, 'models');
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) if (f.startsWith('ggml-') && f.endsWith('.bin')) { setSetting('whisperModel', path.join(dir, f)); return settings.whisperModel; }
@@ -142,6 +142,21 @@ export async function transcribe(file, start, len, lang = 'auto', onProgress) {
   const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
   await ff(['-ss', String(start), '-t', String(len), '-i', file, '-vn', '-af', `aresample=16000,whisper=model='${esc(model)}':language=${lang}:queue=8:destination='${esc(srt)}':format=srt`, '-f', 'null', '-'], { duration: len, onProgress });
   return parseSrt(fs.readFileSync(srt, 'utf8'));
+}
+
+// ------------------------------------------------------------------ natural AI voices (Piper, local)
+export const PIPER_VOICES = { voice_thorsten: { de: 'KI-Stimme Thorsten (Deutsch, männlich)', file: 'de_DE-thorsten-high.onnx' }, voice_kerstin: { de: 'KI-Stimme Kerstin (Deutsch, weiblich)', file: 'de_DE-kerstin-low.onnx' }, voice_lessac: { de: 'KI-Stimme Lessac (Englisch)', file: 'en_US-lessac-high.onnx' } };
+export async function piperTTS(text, voiceId, rate = 0, out) {
+  const { ensureModels, modelPath } = await import('./neural.js');
+  if (!(await ensureModels(['piper', voiceId]))) return null;
+  const dir = modelPath('piper'), model = path.join(modelPath(voiceId), PIPER_VOICES[voiceId].file);
+  const len = Math.max(0.5, Math.min(2, 1 - rate * 0.06)); // rate -10..10 like SAPI → length scale
+  return new Promise((res, rej) => {
+    const p = spawn(path.join(dir, 'piper.exe'), ['--model', model, '--output_file', out, '--length_scale', len.toFixed(2), '--sentence_silence', '0.25'], { cwd: dir, windowsHide: true });
+    let e = ''; p.stderr.on('data', (d) => (e += d)); p.on('error', rej);
+    p.stdin.end(text, 'utf8');
+    p.on('close', (c) => (c === 0 && fs.existsSync(out) ? res(out) : rej(new Error('Piper: ' + e.slice(-300)))));
+  });
 }
 
 // ------------------------------------------------------------------ TTS (Windows SAPI)
@@ -409,14 +424,14 @@ registerCommands([
     if (!text) {
       const voices = await listVoices();
       const ta = el('textarea', { rows: 5, style: { width: '420px' } }); ta.value = L('Willkommen zu meinem neuen Video!', 'Welcome to my new video!'); ta.addEventListener('keydown', (e) => e.stopPropagation());
-      const vs = el('select', {}, ...voices.map((v) => el('option', { value: v.name }, `${v.name} (${v.culture})`)));
+      const vs = el('select', {}, el('optgroup', { label: L('Natürliche KI-Stimmen (lokal)', 'Natural AI voices (local)') }, ...Object.entries(PIPER_VOICES).map(([k, v]) => el('option', { value: 'piper:' + k }, '✨ ' + v.de))), el('optgroup', { label: L('Windows-Stimmen', 'Windows voices') }, ...voices.map((v) => el('option', { value: v.name }, `${v.name} (${v.culture})`))));
       const rs = el('input', { type: 'range', min: -10, max: 10, value: 0 });
       const r = await new Promise((res) => modal({ title: L('Text-zu-Sprache', 'Text to speech'), body: el('div', {}, ta, el('div', { class: 'form', style: { marginTop: '10px' } }, el('label', {}, L('Stimme', 'Voice')), vs, el('label', {}, L('Tempo', 'Rate')), rs)),
         buttons: [{ label: L('Abbrechen', 'Cancel'), value: null }, { label: L('Erzeugen', 'Generate'), cls: 'primary', onClick: () => ({ text: ta.value, voice: vs.value, rate: +rs.value }) }], onClose: res }));
       if (!r) return; ({ text, voice, rate } = r);
     }
     const out = path.join(paths.userData, 'library', 'tts_' + Date.now() + '.wav'); fs.mkdirSync(path.dirname(out), { recursive: true });
-    await tts(text, voice, rate || 0, out);
+    if (String(voice || '').startsWith('piper:')) { if (!(await piperTTS(text, voice.slice(6), rate || 0, out))) return; } else await tts(text, voice, rate || 0, out);
     const [m] = await importFiles([out]);
     store.edit('Sprache', (p) => { const tr = freeAudioTrack(p, store.time, store.time + m.duration); const cs = placeMedia(p, m, store.time, { audioTrackId: tr.id }); cs.forEach((c) => { c.audio.voice = true; }); store.select(cs.map((c) => c.id)); });
     toast(L('Sprachspur erstellt', 'Voice track created'), 'ok');

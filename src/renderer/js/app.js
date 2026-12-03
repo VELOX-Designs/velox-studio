@@ -44,6 +44,12 @@ async function boot() {
   await import('./ai/censor.js');
   await import('./ai/captions.js');
   await import('./ai/beatcut.js');
+  await import('./ai/stems.js');
+  await import('./ai/roto.js');
+  await import('./ai/textedit.js');
+  await import('./ai/musiclib.js');
+  await import('./ai/flow.js');
+  await import('./ai/translate.js');
   await import('./photo/photo.js');
   await import('./core/sequences.js');
   await import('./ui/gfxui.js');

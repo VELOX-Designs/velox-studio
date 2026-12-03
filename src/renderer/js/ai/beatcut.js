@@ -32,7 +32,10 @@ export async function analyseSong(c) {
   const m = store.media(c.mediaId); const len = sourceLength(c);
   const key = `${m.id}|${c.in.toFixed(3)}|${len.toFixed(3)}`;
   if (cache.has(key)) return mapToTimeline(cache.get(key), c);
-  const r = await detectBeats(m.path, c.in, len);
+  let r;
+  const { cacheDir, cacheKey } = await import('../core/ffmpeg.js'); const drums = require('path').join(cacheDir('stems'), `${cacheKey(m.path)}_${c.in.toFixed(2)}_${len.toFixed(2)}`, 'drums.wav');
+  if (require('fs').existsSync(drums)) { r = await detectBeats(drums, 0, len); const shift = (x) => x + c.in; r.beats = r.beats.map(shift); r.onsets = r.onsets.map(shift); } // cleaner beats from the drum stem
+  else r = await detectBeats(m.path, c.in, len);
   cache.set(key, r);
   return mapToTimeline(r, c);
 }
@@ -218,4 +221,83 @@ registerCommands([
   { id: 'beatCutDialog', name: { de: 'Beat-Cutter…', en: 'Beat cutter…' }, cat: 'ai', key: 'Ctrl+B', run: () => beatCutDialog() },
   { id: 'beatCut', name: { de: 'Beat-Cut (API)', en: 'Beat cut (API)' }, cat: 'ai', hidden: true, args: '{ clipId?, mode?: "auto"|"beat"|"beat2"|"bar"|"half"|"kick", tempo?: 0.5|1|2, offset?, minLen?, kick?, markers?, cut?, fill?, mediaIds?, replace?, keepAudio?, useInOut? }', run: (a = {}) => beatCut(a) },
   { id: 'clearBeatMarkers', name: { de: 'Beat-Raster entfernen', en: 'Remove beat grid' }, cat: 'timeline', run: () => { const n = store.p.markers.filter((m) => m.beat).length; store.edit(L('Beat-Raster entfernen', 'Remove beat grid'), (p) => { p.markers = p.markers.filter((m) => !m.beat && !m.section); }); toast(L(`${n} Beat-Marker entfernt`, `${n} beat markers removed`)); } },
+]);
+
+// ------------------------------------------------------------------ Auto-Zoom: punch-ins, pulses, drop hits and shakes on the beat
+import { evalParam, isKf } from '../core/keyframes.js';
+export const ZOOM_STYLES = {
+  punch: { de: 'Punch-in (Zoom-Stoß auf jeden Schnitt-Beat)', en: 'Punch-in (zoom hit on each beat)' },
+  pulse: { de: 'Puls (sanftes Atmen auf jedem Beat)', en: 'Pulse (gentle breathing on every beat)' },
+  drop: { de: 'Drop-Hit (großer Zoom + Wackler nur auf Drops)', en: 'Drop hit (big zoom + shake on drops only)' },
+  shake: { de: 'Shake (Kamera wackelt auf Kicks)', en: 'Shake (camera shake on kicks)' },
+  slow: { de: 'Langsamer Zoom pro Clip (Ken Burns)', en: 'Slow zoom per clip (Ken Burns)' },
+};
+export async function autoZoom({ clipIds, style = 'punch', strength = 1, mode = 'beat', tempo = 1, songId } = {}) {
+  const song = songClip(songId);
+  const vids = (clipIds?.length ? clipIds.map((id) => store.clip(id)) : store.p.clips).filter((c) => c && (c.type === 'video' || c.type === 'image'));
+  if (!vids.length) throw new Error(L('Keine Video-Clips gefunden', 'No video clips found'));
+  let hits = [];
+  if (style !== 'slow') {
+    if (!song) throw new Error(L('Keine Musik in der Timeline – Song auf eine Audiospur ziehen', 'No music on the timeline'));
+    const an = await analyseSong(song);
+    if (style === 'drop') hits = findSections(an, tempo).filter((s) => s.kind === 'drop').map((s) => ({ t: s.t, k: 1.6 }));
+    else if (style === 'shake') hits = withTempo(an, tempo).beats.filter((b) => b.s > 0.55).map((b) => ({ t: b.t, k: b.s }));
+    else hits = pickCuts(an, { mode: style === 'pulse' ? 'beat' : mode, tempo, minLen: 0.18 }).map((t) => ({ t, k: 1 }));
+  }
+  const S = strength; let n = 0;
+  store.edit(L('Auto-Zoom', 'Auto zoom'), () => {
+    for (const c of vids) {
+      const T = c.transform; const base = isKf(T.scale) ? evalParam(T.scale, 0) : T.scale ?? 1;
+      const bx = isKf(T.x) ? evalParam(T.x, 0) : T.x || 0, by = isKf(T.y) ? evalParam(T.y, 0) : T.y || 0;
+      const kfS = [{ t: 0, v: base, e: 'linear' }], kfX = [], kfY = [];
+      if (style === 'slow') { T.scale = { kf: [{ t: 0, v: base, e: 'linear' }, { t: c.dur, v: +(base * (1 + 0.1 * S)).toFixed(4), e: 'linear' }] }; n++; continue; }
+      const local = hits.map((h) => ({ ...h, lt: h.t - c.start })).filter((h) => h.lt >= 0 && h.lt < c.dur - 0.05);
+      if (!local.length) continue;
+      const P = store.p.settings, amp = Math.min(P.width, P.height) * 0.012 * S;
+      for (const h of local) {
+        const lt = +h.lt.toFixed(3);
+        if (style === 'punch') { kfS.push({ t: Math.max(0, lt - 0.001), v: base, e: 'linear' }, { t: lt, v: +(base * (1 + 0.12 * S)).toFixed(4), e: 'easeOut' }, { t: lt + 0.28, v: base, e: 'linear' }); }
+        else if (style === 'pulse') { kfS.push({ t: lt, v: +(base * (1 + 0.045 * S)).toFixed(4), e: 'easeOut' }, { t: lt + 0.22, v: base, e: 'linear' }); }
+        else if (style === 'drop') {
+          kfS.push({ t: Math.max(0, lt - 0.001), v: base, e: 'linear' }, { t: lt, v: +(base * (1 + 0.25 * S)).toFixed(4), e: 'easeOut' }, { t: lt + 0.6, v: base, e: 'linear' });
+          for (let k = 0; k < 8; k++) { const tt = +(lt + k * 0.045).toFixed(3), d = (1 - k / 8) * amp * 2.2; kfX.push({ t: tt, v: Math.round(bx + (k % 2 ? -d : d)), e: 'linear' }); kfY.push({ t: tt, v: Math.round(by + (k % 3 === 1 ? d : -d) * 0.6), e: 'linear' }); }
+          kfX.push({ t: +(lt + 0.4).toFixed(3), v: bx, e: 'linear' }); kfY.push({ t: +(lt + 0.4).toFixed(3), v: by, e: 'linear' });
+        } else if (style === 'shake') {
+          for (let k = 0; k < 5; k++) { const tt = +(lt + k * 0.035).toFixed(3), d = (1 - k / 5) * amp * h.k; kfX.push({ t: tt, v: Math.round(bx + (k % 2 ? -d : d)), e: 'linear' }); kfY.push({ t: tt, v: Math.round(by + (k % 2 ? d : -d) * 0.5), e: 'linear' }); }
+          kfX.push({ t: +(lt + 0.2).toFixed(3), v: bx, e: 'linear' }); kfY.push({ t: +(lt + 0.2).toFixed(3), v: by, e: 'linear' });
+          kfS.push({ t: lt, v: +(base * 1.03).toFixed(4), e: 'linear' }); // tiny scale so edges never show
+        }
+      }
+      const clean = (a) => { a.sort((x, y) => x.t - y.t); const o = []; for (const k of a) { if (k.t < 0 || k.t > c.dur) continue; if (o.length && Math.abs(o[o.length - 1].t - k.t) < 1e-4) o[o.length - 1] = k; else o.push(k); } return o; };
+      if (style === 'shake') { T.scale = base * 1.03; } else T.scale = { kf: clean(kfS) };
+      if (kfX.length) { T.x = { kf: clean([{ t: 0, v: bx, e: 'linear' }, ...kfX]) }; T.y = { kf: clean([{ t: 0, v: by, e: 'linear' }, ...kfY]) }; }
+      n++;
+    }
+  });
+  toast(L(`Auto-Zoom auf ${n} Clips (${hits.length || '–'} Treffer)`, `Auto zoom on ${n} clips`), n ? 'ok' : 'err');
+  return { clips: n, hits: hits.length };
+}
+async function autoZoomDialog() {
+  const sel = store.selectedClips().filter((c) => c.type === 'video' || c.type === 'image');
+  const st = { style: 'punch', strength: 1, mode: 'beat2', tempo: 1, all: !sel.length };
+  const chips = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } });
+  const drawChips = () => { chips.innerHTML = ''; for (const [k, v] of Object.entries(ZOOM_STYLES)) chips.appendChild(el('label', { class: 'row', style: { gap: '6px', alignItems: 'center', margin: 0, cursor: 'pointer' } }, (() => { const r = el('input', { type: 'radio', name: 'zst', checked: st.style === k }); r.onchange = () => (st.style = k); return r; })(), L(v.de, v.en))); };
+  drawChips();
+  const sv = el('span', { class: 'muted' }, '100 %'); const sr = el('input', { type: 'range', min: 0.3, max: 2.5, step: 0.05, value: 1, style: { flex: 1 } }); sr.oninput = () => { st.strength = +sr.value; sv.textContent = Math.round(st.strength * 100) + ' %'; };
+  const ms = el('select', {}, ...Object.entries(BEAT_MODES).map(([k, v]) => el('option', { value: k }, L(v.de, v.en)))); ms.value = st.mode; ms.onchange = () => (st.mode = ms.value);
+  const ts = el('select', {}, el('option', { value: 0.5 }, '×½'), el('option', { value: 1 }, '×1'), el('option', { value: 2 }, '×2')); ts.value = '1'; ts.onchange = () => (st.tempo = +ts.value);
+  const ok = await new Promise((res) => modal({ title: '🔍 ' + L('Auto-Zoom auf den Beat', 'Auto zoom on the beat'), width: 520, body: el('div', {},
+    el('p', { class: 'muted', style: { marginTop: 0 } }, L('Setzt Zoom- und Wackel-Keyframes genau auf die Beats und Drops des Songs. Danach im Inspector frei änderbar.', 'Sets zoom and shake keyframes exactly on the beats and drops. Editable afterwards in the inspector.')),
+    chips,
+    el('div', { class: 'form', style: { marginTop: '10px' } },
+      el('label', {}, L('Stärke', 'Strength')), el('div', { class: 'row', style: { margin: 0, alignItems: 'center', gap: '8px' } }, sr, sv),
+      el('label', {}, L('Punch-in auf', 'Punch-in on')), ms, el('label', {}, 'Tempo'), ts,
+      el('label', {}, L('Clips', 'Clips')), el('label', { class: 'row', style: { gap: '6px', alignItems: 'center', margin: 0 } }, (() => { const cb = el('input', { type: 'checkbox', checked: st.all, disabled: !sel.length }); cb.onchange = () => (st.all = cb.checked); return cb; })(), sel.length ? L(`Alle Clips (sonst nur ${sel.length} ausgewählte)`, `All clips (otherwise ${sel.length} selected)`) : L('Alle Videoclips', 'All video clips')))),
+    buttons: [{ label: L('Abbrechen', 'Cancel'), value: false }, { label: L('Anwenden', 'Apply'), cls: 'primary', value: true }], onClose: res }));
+  if (!ok) return;
+  return autoZoom({ clipIds: st.all ? null : sel.map((c) => c.id), style: st.style, strength: st.strength, mode: st.mode, tempo: st.tempo });
+}
+registerCommands([
+  { id: 'autoZoomDialog', name: { de: 'Auto-Zoom auf den Beat…', en: 'Auto zoom on the beat…' }, cat: 'ai', key: 'Ctrl+Alt+B', run: () => autoZoomDialog() },
+  { id: 'autoZoom', name: { de: 'Auto-Zoom (API)', en: 'Auto zoom (API)' }, cat: 'ai', hidden: true, args: '{ clipIds?, style?: "punch"|"pulse"|"drop"|"shake"|"slow", strength?, mode?, tempo? }', run: (a = {}) => autoZoom(a) },
 ]);

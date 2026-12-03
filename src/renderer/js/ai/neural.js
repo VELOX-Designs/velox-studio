@@ -24,6 +24,15 @@ export const MODELS = {
   modnet: { name: 'MODNet (Hintergrund entfernen, schnell, Personen)', size: 25.9e6, url: `${FF}/models-3.5.0/modnet.onnx`, file: 'modnet.onnx' },
   rife: { name: 'RIFE ncnn-vulkan (KI-Zeitlupe / Zwischenbilder)', size: 431.5e6, url: 'https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip', file: 'rife-ncnn-vulkan', zip: true },
   sdturbo: { name: 'SD-Turbo (Neural Rendering – generative KI, Stability AI, nur privat/nicht-kommerziell)', size: 2.58e9, url: 'https://huggingface.co/onnxruntime/sd-turbo/resolve/main', file: 'sd-turbo', multi: ['tokenizer/vocab.json', 'tokenizer/merges.txt', 'tokenizer/special_tokens_map.json', 'tokenizer/tokenizer_config.json', 'scheduler/scheduler_config.json', 'model_index.json', 'LICENSE', 'text_encoder/model.onnx', 'vae_encoder/model.onnx', 'vae_decoder/model.onnx', 'unet/model.onnx'] },
+  htdemucs: { name: 'HT-Demucs (Song in Gesang / Drums / Bass / Rest trennen, MIT)', size: 166e6, url: 'https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/main/htdemucs_fp16weights.onnx', file: 'htdemucs_fp16weights.onnx' },
+  slimsam: { name: 'SlimSAM (KI-Rotoskopie: Objekt per Klick ausschneiden, Apache-2.0)', size: 40e6, url: 'https://huggingface.co/Xenova/slimsam-77-uniform/resolve/main', file: 'slimsam', multi: ['config.json', 'preprocessor_config.json', 'onnx/vision_encoder.onnx', 'onnx/prompt_encoder_mask_decoder.onnx'] },
+  whispercpp: { name: 'whisper.cpp (wortgenaue Spracherkennung für Text-Schnitt, MIT)', size: 5.4e6, url: 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.0/whisper-bin-x64.zip', file: 'whisper-cpp', zip: true },
+  piper: { name: 'Piper (natürliche KI-Stimmen, MIT)', size: 22.5e6, url: 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip', file: 'piper', zip: true },
+  voice_thorsten: { name: 'Stimme „Thorsten“ (Deutsch, männlich)', size: 114e6, url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high', file: 'voice-thorsten', multi: ['de_DE-thorsten-high.onnx', 'de_DE-thorsten-high.onnx.json'] },
+  voice_kerstin: { name: 'Stimme „Kerstin“ (Deutsch, weiblich)', size: 63e6, url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/kerstin/low', file: 'voice-kerstin', multi: ['de_DE-kerstin-low.onnx', 'de_DE-kerstin-low.onnx.json'] },
+  voice_lessac: { name: 'Stimme „Lessac“ (Englisch)', size: 114e6, url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high', file: 'voice-lessac', multi: ['en_US-lessac-high.onnx', 'en_US-lessac-high.onnx.json'] },
+  opus_de_en: { name: 'Übersetzer Deutsch → Englisch (opus-mt, CC-BY)', size: 80e6, url: 'https://huggingface.co/Xenova/opus-mt-de-en/resolve/main', file: 'opus-mt-de-en', multi: ['config.json', 'generation_config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_quantized.onnx'] },
+  opus_en_de: { name: 'Übersetzer Englisch → Deutsch (opus-mt, CC-BY)', size: 80e6, url: 'https://huggingface.co/Xenova/opus-mt-en-de/resolve/main', file: 'opus-mt-en-de', multi: ['config.json', 'generation_config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_quantized.onnx'] },
   rnnoise: { name: 'RNNoise (neuronale Stimm-Isolierung)', size: 0.3e6, url: 'https://raw.githubusercontent.com/GregorR/rnnoise-models/master/somnolent-hogwash-2018-09-01/sh.rnnn', file: 'sh.rnnn' },
 };
 const modelDir = () => path.join(paths.userData, 'models');
@@ -31,6 +40,9 @@ export const modelPath = (id) => (id === 'ort' ? path.join(paths.appUnpacked || 
 export function installed(id) {
   const p = modelPath(id);
   if (id === 'rife') return fs.existsSync(path.join(p, 'rife-ncnn-vulkan.exe'));
+  if (MODELS[id]?.multi && id !== 'sdturbo') return MODELS[id].multi.every((f) => fs.existsSync(path.join(p, f)));
+  if (id === 'whispercpp') return fs.existsSync(path.join(p, 'whisper-cli.exe')) || fs.existsSync(path.join(p, 'main.exe'));
+  if (id === 'piper') return fs.existsSync(path.join(p, 'piper.exe'));
   if (id === 'sdturbo') return ['unet', 'vae_encoder', 'vae_decoder'].every((m) => fs.existsSync(path.join(p, m, 'model_dml.onnx'))) && fs.existsSync(path.join(p, 'text_encoder', 'model.onnx'));
   return fs.existsSync(p);
 }
@@ -62,6 +74,7 @@ export async function install(id, onProgress, signal) {
       if (!fs.existsSync(out)) await download(`${m.url}/${f}`, out, (p, got) => onProgress?.(Math.min(0.97, (doneBytes + got) / total), doneBytes + got, total), signal);
       doneBytes += sizes[f] || fs.statSync(out).size;
     }
+    if (id !== 'sdturbo') return;
     const { fixModel } = require(path.join(paths.appUnpacked || paths.appRoot, 'src', 'neural', 'onnxfix.js'));
     for (const sub of ['vae_encoder', 'vae_decoder', 'unet']) {
       onProgress?.(0.98, doneBytes, total);
@@ -105,7 +118,7 @@ export async function ensureModels(ids) {
 export function runWorker(cfg, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
-    const p = spawn(process.execPath, [path.join(paths.appUnpacked || paths.appRoot, 'src', 'neural', 'worker.js'), JSON.stringify({ ffmpeg: FFMPEG, ortPath: modelPath('ort'), ...cfg })], { env, windowsHide: true });
+    const p = spawn(process.execPath, [path.join(paths.appUnpacked || paths.appRoot, 'src', 'neural', 'worker.js'), JSON.stringify({ ffmpeg: FFMPEG, ortPath: modelPath('ort'), tokPath: path.join(paths.appUnpacked || paths.appRoot, 'node_modules', '@huggingface', 'tokenizers'), ...cfg })], { env, windowsHide: true });
     let buf = '', err = '', result = null;
     p.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line.startsWith('PROGRESS')) { const [, v, ...t] = line.split(' '); onProgress?.(+v, t.join(' ')); } else if (line.startsWith('DONE')) result = line.slice(5); else if (line.startsWith('ERROR')) err = line.slice(6); } });
     p.stderr.on('data', (d) => { err += d; if (err.length > 4000) err = err.slice(-4000); });
