@@ -471,6 +471,7 @@ function onDragMove(e) {
         trackShift = list.indexOf(r.track) - list.findIndex((t) => t.id === d.items.find((i) => i.c.id === d.clip.id).trackId);
       }
     }
+    if (slideInsert(d, dt, trackShift, r)) { store.touch(); draw(); return; }
     for (const it of d.items) {
       it.c.start = it.start + dt;
       const kind = it.c.type === 'audio' ? 'audio' : 'video';
@@ -524,6 +525,36 @@ function onDragMove(e) {
     store.touch(); draw();
   }
 }
+// Magnetic main track: dragging a clip slides it THROUGH the others – they move aside live, the clip drops into the
+// gap (insert, never overwrite). Linked audio (game sound) moves with its video clip.
+function slideInsert(d, dt, trackShift, r) {
+  const P = store.p; const main = P.tracks.find((t) => t.kind === 'video');
+  if (!settings.magnet || d.alt || trackShift || !main || (r && r.track.id !== main.id && r.track.kind === 'video')) { if (d.ins) restoreIns(d); return false; }
+  const mainItems = d.items.filter((i) => i.trackId === main.id);
+  if (!mainItems.length) return false;
+  const links = new Set(mainItems.map((i) => i.c.linkId).filter(Boolean));
+  if (d.items.some((i) => i.trackId !== main.id && !(i.c.linkId && links.has(i.c.linkId)))) return false; // mixed selection → normal move
+  if (!d.ins) { const orig = new Map(); for (const c of P.clips) if (c.trackId === main.id || (c.linkId && P.clips.some((o) => o.trackId === main.id && o.linkId === c.linkId))) orig.set(c.id, c.start); d.ins = { orig }; }
+  restoreIns(d);
+  const O = d.ins.orig; const moved = new Set(mainItems.map((i) => i.c.id));
+  const block = mainItems.map((i) => i.c).sort((a, b) => O.get(a.id) - O.get(b.id));
+  const b0 = O.get(block[0].id), span = Math.max(...block.map((c) => O.get(c.id) + c.dur)) - b0;
+  const rest = P.clips.filter((c) => c.trackId === main.id && !moved.has(c.id)).sort((a, b) => O.get(a.id) - O.get(b.id));
+  const center = b0 + dt + span / 2;
+  let t = 0, k = 0; for (const c of rest) { if (t + c.dur / 2 < center) { k++; t += c.dur; } else break; }
+  const place = new Map(); t = 0;
+  rest.slice(0, k).forEach((c) => { place.set(c.id, t); t += c.dur; });
+  const insAt = t; for (const c of block) place.set(c.id, insAt + (O.get(c.id) - b0)); t += span;
+  rest.slice(k).forEach((c) => { place.set(c.id, t); t += c.dur; });
+  for (const [id, st] of place) {
+    const c = P.clips.find((x) => x.id === id); const delta = frame(st) - O.get(id); c.start = frame(st);
+    if (c.linkId) for (const l of P.clips) if (l.id !== c.id && l.linkId === c.linkId && O.has(l.id)) l.start = O.get(l.id) + delta;
+  }
+  tl.snapLine = insAt; d.insert = true;
+  return true;
+}
+function restoreIns(d) { if (!d.ins) return; for (const c of store.p.clips) if (d.ins.orig.has(c.id)) c.start = d.ins.orig.get(c.id); d.insert = false; }
+
 function shiftAfter(P, trackId, after, delta, targets, tg) {
   for (const o of P.clips) {
     if (targets.some((x) => x.c.id === o.id)) continue;
@@ -542,7 +573,7 @@ function onDragEnd() {
   if (d.type === 'move' && d.started) {
     // overwrite: clear destination ranges for each moved clip
     const ids = new Set(d.items.map((i) => i.c.id));
-    for (const it of d.items) clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids);
+    if (!d.insert) for (const it of d.items) clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids); // slide-insert never overwrites
     if (settings.magnet) { const main = P.tracks.find((t) => t.kind === 'video'); if (d.items.some((i) => i.trackId === main.id || i.c.trackId === main.id)) rippleTrack(P, main.id); }
     dropBrokenTransitions(P);
   }
