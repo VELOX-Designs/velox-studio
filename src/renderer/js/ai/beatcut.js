@@ -80,10 +80,31 @@ export function pickCuts(an0, { mode = 'auto', offset = 0, minLen = 0.25, kick =
   const fps = store.fps; return [...new Set(res.map((t) => Math.round(t * fps) / fps))];
 }
 
+// song structure: energy per bar → drops (big rise), breaks (big fall), other section changes
+export function findSections(an0, tempo = 1) {
+  const an = withTempo(an0, tempo); const B = an.beats; const bars = [];
+  for (let i = 0; i < B.length; i++) if (B[i].down) { const grp = B.slice(i, i + 4); bars.push({ t: B[i].t, e: grp.reduce((a, b) => a + b.lv, 0) / grp.length }); }
+  // change score at every bar line: mean of the next 2 bars minus mean of the previous 2; keep local maxima only
+  const mean = (a, z) => { const g = bars.slice(Math.max(0, a), Math.max(0, z)); return g.length ? g.reduce((x, y) => x + y.e, 0) / g.length : 0; };
+  const D = bars.map((_, i) => (i < 2 || i > bars.length - 1 ? 0 : mean(i, i + 2) - mean(i - 2, i)));
+  const out = []; let last = -99;
+  for (let i = 2; i < bars.length; i++) {
+    const d = D[i]; if (Math.abs(d) < 0.2) continue;
+    if (Math.abs(D[i - 1] || 0) > Math.abs(d) || Math.abs(D[i + 1] || 0) > Math.abs(d)) continue; // not the peak of this change
+    if (i - last < 4) continue;
+    const nxt = mean(i, i + 2);
+    const kind = d > 0.25 && nxt > 0.6 ? 'drop' : d < -0.25 && nxt < 0.45 ? 'break' : 'part';
+    out.push({ t: bars[i].t, kind, d }); last = i;
+  }
+  return out;
+}
+const SECTION = { drop: ['DROP', '#ffd400'], break: ['BREAK', '#a78bfa'], part: ['TEIL', '#8a92a4'] };
+
 // ------------------------------------------------------------------ actions
-function setBeatMarkers(p, an0, cuts, tempo = 1) {
+function setBeatMarkers(p, an0, cuts, tempo = 1, sections = true) {
   const an = withTempo(an0, tempo);
-  p.markers = p.markers.filter((m) => !m.beat);
+  p.markers = p.markers.filter((m) => !m.beat && !m.section);
+  if (sections) for (const x of findSections(an0, tempo)) p.markers.push({ id: uid('mk'), t: Math.round(x.t * store.fps) / store.fps, name: SECTION[x.kind][0], color: SECTION[x.kind][1], section: x.kind });
   const fps = store.fps; const downs = new Set(an.beats.filter((b) => b.down).map((b) => Math.round(b.t * fps)));
   for (const t of cuts) p.markers.push({ id: uid('mk'), t, name: '', color: downs.has(Math.round(t * fps)) ? DOWN : BEAT, beat: true });
 }
@@ -124,16 +145,16 @@ async function fillWithClips(cuts, an, { mediaIds, from, to, replace = true, kee
   return slots.length;
 }
 
-export async function beatCut({ clipId, mode = 'auto', tempo = 1, offset = 0, minLen = 0.25, kick = 0.55, markers = true, cut = false, fill = false, mediaIds, replace = true, keepAudio = false, useInOut = true } = {}) {
+export async function beatCut({ clipId, sections = true, mode = 'auto', tempo = 1, offset = 0, minLen = 0.25, kick = 0.55, markers = true, cut = false, fill = false, mediaIds, replace = true, keepAudio = false, useInOut = true } = {}) {
   const c = songClip(clipId); if (!c) throw new Error(L('Keine Musik in der Timeline – Song auf eine Audiospur ziehen', 'No music on the timeline – drag a song onto an audio track'));
   const an = await analyseSong(c);
   const P = store.p; const from = useInOut && P.inPoint != null ? Math.max(an.from, P.inPoint) : an.from, to = useInOut && P.outPoint != null ? Math.min(an.to, P.outPoint) : an.to;
   const cuts = pickCuts(an, { mode, offset, minLen, kick, from, to, tempo });
   let filled = 0, splits = 0;
   if (fill) { const pm = progressModal(L('KI sucht die besten Stellen…', 'AI picks the best moments…')); try { filled = await fillWithClips(cuts, an, { mediaIds, from, to, replace, keepAudio, onStatus: (s) => pm.set(0.5, s) }); } finally { pm.close(); } }
-  store.edit(L('Beat-Cut', 'Beat cut'), (p) => { if (markers) setBeatMarkers(p, an, cuts, tempo); if (cut && !fill) splits = cutVideo(p, cuts); });
+  store.edit(L('Beat-Cut', 'Beat cut'), (p) => { if (markers) setBeatMarkers(p, an, cuts, tempo, sections); if (cut && !fill) splits = cutVideo(p, cuts); });
   toast(L(`${withTempo(an, tempo).bpm} BPM · ${cuts.length} Beat-Schnitte`, `${an.bpm} BPM · ${cuts.length} beat cuts`) + (fill ? L(` · ${filled} Clips eingesetzt`, ` · ${filled} clips placed`) : cut ? L(` · Video an ${splits} Stellen geschnitten`, ` · video cut at ${splits} points`) : L(' · Marker gesetzt (Clips rasten daran ein)', ' · markers set (clips snap to them)')), 'ok', 6000);
-  return { bpm: withTempo(an, tempo).bpm, cuts, filled, splits };
+  return { bpm: withTempo(an, tempo).bpm, cuts, filled, splits, sections: sections ? findSections(an, tempo).map((x) => ({ t: +x.t.toFixed(2), kind: x.kind })) : [] };
 }
 
 // ------------------------------------------------------------------ dialog with live preview
@@ -142,7 +163,7 @@ async function beatCutDialog() {
   const songs = store.p.clips.filter((x) => x.type === 'audio');
   const pm = progressModal(L('Analysiere Beats…', 'Analysing beats…')); let an;
   try { an = await analyseSong(c); } finally { pm.close(); }
-  const st = { mode: 'auto', tempo: an.bpm > 150 ? 0.5 : 1, offset: 0, minLen: 0.25, kick: 0.55, action: 'fill', replace: true, keepAudio: false, useInOut: store.p.inPoint != null || store.p.outPoint != null };
+  const st = { mode: 'auto', tempo: an.bpm > 150 ? 0.5 : 1, offset: 0, minLen: 0.25, kick: 0.55, action: store.p.media.some((m) => m.type === 'video' || m.type === 'image') ? 'fill' : 'markers', sections: true, replace: true, keepAudio: false, useInOut: store.p.inPoint != null || store.p.outPoint != null };
   const vids = store.p.media.filter((m) => m.type === 'video' || m.type === 'image');
   const pick = new Set(vids.map((m) => m.id));
   const cv = el('canvas', { width: 600, height: 90, style: { width: '100%', height: '90px', background: '#0d1015', borderRadius: '8px', display: 'block' } });
@@ -154,6 +175,8 @@ async function beatCutDialog() {
     for (const b of withTempo(an, st.tempo).beats) { const h = 8 + b.lv * (H - 24); g.fillStyle = b.down ? 'rgba(255,77,109,.55)' : 'rgba(30,200,212,.35)'; g.fillRect(x(b.t) - 1, H - h, 2, h); }
     g.fillStyle = 'rgba(0,0,0,.55)'; if (from > an.from) g.fillRect(0, 0, x(from), H); if (to < an.to) g.fillRect(x(to), 0, W - x(to), H);
     g.fillStyle = '#ffffff'; for (const t of cuts) g.fillRect(Math.round(x(t)), 0, 1, H - 4);
+    const secs = st.sections ? findSections(an, st.tempo) : []; g.font = 'bold 10px Bahnschrift, Arial';
+    for (const sc of secs) { const [nm, col] = SECTION[sc.kind]; g.fillStyle = col; g.fillRect(Math.round(x(sc.t)) - 1, 0, 3, H); g.fillText(nm, Math.round(x(sc.t)) + 4, 11); }
     const avg = cuts.length ? (to - from) / (cuts.length + 1) : 0;
     info.textContent = `${withTempo(an, st.tempo).bpm} BPM · ${cuts.length} ${L('Schnitte', 'cuts')} · Ø ${avg.toFixed(2)} s ${L('pro Shot', 'per shot')} · ${L('weiß = Schnitt, rot = Taktanfang', 'white = cut, red = bar start')}`;
   };
@@ -183,15 +206,16 @@ async function beatCutDialog() {
       kickLbl, kickRow,
       el('label', {}, L('Kürzester Shot', 'Shortest shot')), range('minLen', 0.1, 2, 0.05, (v) => v.toFixed(2) + ' s'),
       el('label', {}, L('Verschieben', 'Offset')), range('offset', -0.2, 0.2, 0.01, (v) => (v > 0 ? '+' : '') + Math.round(v * 1000) + ' ms'),
+      el('label', {}, L('Song-Teile', 'Song parts')), el('label', { class: 'row', style: { gap: '6px', alignItems: 'center', margin: 0 } }, (() => { const cb = el('input', { type: 'checkbox', checked: true }); cb.onchange = () => { st.sections = cb.checked; draw(); }; return cb; })(), L('Drop, Break und Abschnitte erkennen und markieren', 'Detect and mark drops, breaks and sections')),
       el('label', {}, L('Bereich', 'Range')), el('label', { class: 'row', style: { gap: '6px', alignItems: 'center', margin: 0 } }, (() => { const cb = el('input', { type: 'checkbox', checked: st.useInOut, disabled: store.p.inPoint == null && store.p.outPoint == null }); cb.onchange = () => { st.useInOut = cb.checked; draw(); }; return cb; })(), L('Nur zwischen In- und Out-Punkt', 'Only between in and out point'))),
     el('h4', { style: { margin: '12px 0 6px' } }, L('Was soll passieren?', 'What should happen?')), actBox, fillBox),
     buttons: [{ label: L('Abbrechen', 'Cancel'), value: false }, { label: L('Beat-Cut starten', 'Start beat cut'), cls: 'primary', value: true }], onClose: res }));
   if (!ok) return;
-  return beatCut({ clipId: c.id, mode: st.mode, tempo: st.tempo, offset: st.offset, minLen: st.minLen, kick: st.kick, markers: true, cut: st.action === 'cut', fill: st.action === 'fill', mediaIds: [...pick], replace: st.replace, keepAudio: st.keepAudio, useInOut: st.useInOut });
+  return beatCut({ clipId: c.id, sections: st.sections, mode: st.mode, tempo: st.tempo, offset: st.offset, minLen: st.minLen, kick: st.kick, markers: true, cut: st.action === 'cut', fill: st.action === 'fill', mediaIds: [...pick], replace: st.replace, keepAudio: st.keepAudio, useInOut: st.useInOut });
 }
 
 registerCommands([
   { id: 'beatCutDialog', name: { de: 'Beat-Cutter…', en: 'Beat cutter…' }, cat: 'ai', key: 'Ctrl+B', run: () => beatCutDialog() },
   { id: 'beatCut', name: { de: 'Beat-Cut (API)', en: 'Beat cut (API)' }, cat: 'ai', hidden: true, args: '{ clipId?, mode?: "auto"|"beat"|"beat2"|"bar"|"half"|"kick", tempo?: 0.5|1|2, offset?, minLen?, kick?, markers?, cut?, fill?, mediaIds?, replace?, keepAudio?, useInOut? }', run: (a = {}) => beatCut(a) },
-  { id: 'clearBeatMarkers', name: { de: 'Beat-Raster entfernen', en: 'Remove beat grid' }, cat: 'timeline', run: () => { const n = store.p.markers.filter((m) => m.beat).length; store.edit(L('Beat-Raster entfernen', 'Remove beat grid'), (p) => { p.markers = p.markers.filter((m) => !m.beat); }); toast(L(`${n} Beat-Marker entfernt`, `${n} beat markers removed`)); } },
+  { id: 'clearBeatMarkers', name: { de: 'Beat-Raster entfernen', en: 'Remove beat grid' }, cat: 'timeline', run: () => { const n = store.p.markers.filter((m) => m.beat).length; store.edit(L('Beat-Raster entfernen', 'Remove beat grid'), (p) => { p.markers = p.markers.filter((m) => !m.beat && !m.section); }); toast(L(`${n} Beat-Marker entfernt`, `${n} beat markers removed`)); } },
 ]);

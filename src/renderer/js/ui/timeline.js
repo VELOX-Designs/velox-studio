@@ -203,7 +203,8 @@ function drawNow() {
   }
   g.restore();
   // markers on tracks
-  for (const m of P.markers) { const x = t2x(m.t); g.fillStyle = (m.color || '#ffb547') + (m.beat ? '40' : '55'); g.fillRect(x, RULER, 1, H); }
+  const beatPx = beatSpacingPx(P);
+  for (const m of P.markers) { if (m.beat && beatPx < 7 && m.color !== '#ff4d6d') continue; if (m.beat && beatPx < 3) continue; const x = t2x(m.t); g.fillStyle = (m.color || '#ffb547') + (m.beat ? '40' : m.section ? '99' : '55'); g.fillRect(x, RULER, m.section ? 2 : 1, H); }
   // razor hover
   if (tl.tool === 'razor' && tl.hover?.x != null) { g.fillStyle = '#ff5470'; g.fillRect(tl.hover.x, RULER, 1, H); }
   // snap line
@@ -221,6 +222,7 @@ function drawNow() {
 }
 function layoutRowsLight() { if (!rows.length) layoutRows(); }
 
+function beatSpacingPx(P) { let n = 0, a = Infinity, b = -Infinity; for (const m of P.markers) if (m.beat) { n++; a = Math.min(a, m.t); b = Math.max(b, m.t); } return n > 1 ? ((b - a) / (n - 1)) * tl.zoom : 99; }
 function drawRuler(g) {
   g.fillStyle = '#1c1c1e'; g.fillRect(0, 0, W, RULER);
   g.fillStyle = '#2c2c2f'; g.fillRect(0, RULER - 1, W, 1);
@@ -242,8 +244,11 @@ function drawRuler(g) {
   if (renderCache.enabled) { g.fillStyle = '#2bd47a'; for (const [a, b] of renderCache.ranges()) { const xa = Math.max(0, t2x(a)), xb = Math.min(W, t2x(b)); if (xb > xa) g.fillRect(xa, RULER - 4, Math.max(1, xb - xa), 3); } }
   if (P.inPoint != null) { const x = t2x(P.inPoint); g.fillStyle = '#1ec8d4'; g.fillRect(x, 0, 2, RULER); g.fillText('IN', x + 4, 17); }
   if (P.outPoint != null) { const x = t2x(P.outPoint); g.fillStyle = '#1ec8d4'; g.fillRect(x - 2, 0, 2, RULER); g.fillText('OUT', x - 26, 17); }
+  const bpx = beatSpacingPx(P);
+  for (const m of P.markers) if (m.beat && (bpx >= 7 || (bpx >= 3 && m.color === '#ff4d6d'))) { const x = t2x(m.t); g.fillStyle = m.color || '#1ec8d4'; g.fillRect(Math.round(x) - 1, RULER - 11, 2, 9); }
   for (const m of P.markers) {
-    if (m.beat) { const x = t2x(m.t); g.fillStyle = m.color || '#1ec8d4'; g.fillRect(Math.round(x) - 1, RULER - 11, 2, 9); continue; }
+    if (m.beat) continue;
+    if (m.section) { const x = t2x(m.t); g.font = 'bold 10px Bahnschrift, Arial'; const w = g.measureText(m.name).width + 8; g.fillStyle = m.color; g.fillRect(x, 2, w, 13); g.fillStyle = '#111'; g.fillText(m.name, x + 4, 4); g.fillStyle = m.color; g.fillRect(x, 2, 2, RULER - 2); g.font = '10.5px Consolas, monospace'; continue; }
     const x = t2x(m.t); g.fillStyle = m.color || '#ffb547';
     g.beginPath(); g.moveTo(x - 5, 18); g.lineTo(x + 5, 18); g.lineTo(x + 5, 25); g.lineTo(x, 29); g.lineTo(x - 5, 25); g.closePath(); g.fill();
     if (m.name) { g.fillStyle = '#ffd9a0'; g.fillText(m.name, x + 7, 18); }
