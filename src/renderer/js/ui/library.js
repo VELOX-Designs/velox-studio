@@ -378,6 +378,8 @@ function aiTab(body) {
     el('button', { class: 'nr-btn', onclick: () => run('neuralRender') }, el('span', { class: 'dlss-t' }, '✦ Neural Rendering'), el('span', { class: 'dlss-s' }, L('Generative KI malt jedes Bild realistischer – Stärke einstellbar (auch GTA)', 'Generative AI repaints every frame more realistically – adjustable (incl. GTA)'))),
     el('button', { class: 'dlss-btn', onclick: () => run('dlss5') }, el('span', { class: 'dlss-t' }, '⚡ DLSS5'), el('span', { class: 'dlss-s' }, L('KI-Realismus: Gesichter, Autos, Umgebung – Stärke einstellbar', 'AI realism: faces, cars, surroundings – adjustable strength'))),
     el('h4', {}, L('Automatisch editieren', 'Automatic editing')),
+    item('🎼', L('Song auf Videolänge', 'Fit song to video'), L('Kürzt den Song unhörbar an Taktgrenzen, endet auf dem echten Schluss', 'Shortens the song inaudibly at bar lines, ends on the real ending'), 'remixDialog'),
+    item('🎥', L('Shot-Analyse (Kamerabewegung)', 'Shot analysis (camera move)'), L('Pfeil pro Clip, doppelte Shots, abwechselnd sortieren', 'Arrow per clip, duplicate shots, alternate order'), 'shotsDialog'),
     item('🎚', L('Song zerlegen (Stems)', 'Split song (stems)'), L('Gesang, Drums, Bass, Rest einzeln – KI, lokal', 'Vocals, drums, bass, other separately – AI, local'), 'aiStemsDialog'),
     item('🔍', L('Auto-Zoom auf den Beat', 'Auto zoom on the beat'), L('Punch-ins, Puls, Drop-Hits und Shakes genau auf die Beats', 'Punch-ins, pulses, drop hits and shakes on the beats'), 'autoZoomDialog'),
     item('✂', L('KI-Ausschneiden (Objekt per Klick)', 'AI cutout (click the object)'), L('Auto/Person anklicken → folgt durch den Clip, Text dahinter möglich', 'Click a car/person → follows through the clip'), 'aiRotoDialog'),

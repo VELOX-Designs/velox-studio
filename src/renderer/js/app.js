@@ -50,6 +50,8 @@ async function boot() {
   await import('./ai/musiclib.js');
   await import('./ai/flow.js');
   await import('./ai/translate.js');
+  await import('./ai/remix.js');
+  await import('./ai/shots.js');
   await import('./photo/photo.js');
   await import('./core/sequences.js');
   await import('./ui/gfxui.js');

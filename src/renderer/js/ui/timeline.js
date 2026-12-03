@@ -309,6 +309,7 @@ function drawClip(g, c, r) {
   if (c.reverse) badges.push('◀◀'); if (c.freeze) badges.push('❄');
   if (c.effects?.length) badges.push('fx' + c.effects.length);
   if (c.linkId) badges.push('🔗');
+  if (c.motion) badges.unshift((c.motion.dup ? '⚠2× ' : '') + ({ right: '→', left: '←', up: '↑', down: '↓', in: '⊕', out: '⊖', static: '•' }[c.motion.dir] || ''));
   g.fillText((badges.length ? badges.join(' ') + '  ' : '') + label, x0 + 5, y + 7.5);
   // intro / outro transitions
   for (const [t, atStart] of [[c.tIn, true], [c.tOut, false]]) {

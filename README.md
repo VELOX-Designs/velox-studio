@@ -45,6 +45,8 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | 🌐 **Online-Musik & Sounds** | Lizenzfreie Songs und Effekte suchen, anhören, einfügen (Openverse) – Credits automatisch |
 | 🐢 **Optical-Flow-Zeitlupe** | Zwischenbilder als Clip-Einstellung: KI (RIFE) oder Frame-Blending, Timing bleibt |
 | 🗣 **KI-Stimmen & Übersetzen** | Natürliche Stimmen (Piper: Thorsten, Kerstin, Englisch) und Untertitel Deutsch ↔ Englisch – alles lokal |
+| 🎼 **Song auf Videolänge** | Kürzt oder verlängert Songs unhörbar an Taktgrenzen (Harmonie-Vergleich), endet auf dem echten Schluss |
+| 🎥 **Shot-Analyse** | Kamerabewegung jedes Clips als Pfeil, doppelte Shots markiert, Shots abwechselnd sortieren (Schnittpunkte bleiben) |
 | 🥁 **Beat-Cutter** | Song analysieren → Schnitt auf jedem Beat, Takt, Kick oder dynamisch (schnell im Drop); Clips automatisch an die besten Stellen setzen oder eigenes Video an den Beats schneiden, Beat-Raster zum Einrasten |
 | ⚡ **Tempo & Audio** | Velocity/Speed-Ramps, KI-Zeitlupe, Stimm-Effekte, Mixer, Beat-Erkennung, Soundeffekte-Bibliothek |
 | 🧠 **KI (lokal)** | **Neural Rendering** (generativ realistischer, Stärke bis „GTA“), DLSS5, Hochskalieren, Gesichter, Hintergrund entfernen, Auto-Edit |
