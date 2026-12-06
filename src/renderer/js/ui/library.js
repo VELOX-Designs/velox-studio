@@ -315,7 +315,11 @@ function transitionsTab(body) {
       const cv = el('canvas', { width: 160, height: 90 });
       const tile = el('div', { class: 'fx-item', draggable: 'true', title: N(d.name) }, cv, el('div', { class: 'nm' }, N(d.name)));
       tile.addEventListener('dragstart', (e) => e.dataTransfer.setData('velox/transition', d.id));
-      tile.addEventListener('click', () => run('addTransition', { type: d.id }).catch(() => {}));
+      let hoverT = null;
+      tile.addEventListener('mouseenter', () => { hoverT = setTimeout(() => import('./trpreview.js').then((m) => m.hoverPreview(d.id)), 300); });
+      tile.addEventListener('mouseleave', () => { clearTimeout(hoverT); import('./trpreview.js').then((m) => m.stopHover()); });
+      tile.addEventListener('dragstart', () => { clearTimeout(hoverT); import('./trpreview.js').then((m) => m.stopHover()); });
+      tile.addEventListener('click', async () => { clearTimeout(hoverT); (await import('./trpreview.js')).stopHover(); run('addTransition', { type: d.id, preview: true }).catch(() => {}); });
       tile.addEventListener('contextmenu', (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, [{ label: L('Als Start-Übergang auf Auswahl', 'As intro on selection'), action: () => run('setClipTransition', { edge: 'in', type: d.id }).catch(() => {}) }, { label: L('Als End-Übergang auf Auswahl', 'As outro on selection'), action: () => run('setClipTransition', { edge: 'out', type: d.id }).catch(() => {}) }, { label: L('Start + Ende auf Auswahl', 'Intro + outro on selection'), action: () => run('setClipTransition', { edge: 'both', type: d.id }).catch(() => {}) }, '-', { label: L('Als Standard-Übergang', 'Set as default'), action: () => { setSetting('defaultTransition', d.id); toast(L('Standard: ', 'Default: ') + N(d.name)); } }, { label: L('Auf alle Schnitte', 'Apply to all cuts'), action: () => run('transitionsAll', { type: d.id }) }]); });
       requestIdleCallback(() => { try { renderTransitionPreview(d.id, cv, 0.45); } catch (e) { console.warn(d.id, e); } });
       animateOnHover(tile, cv, (c, k) => { try { renderTransitionPreview(d.id, c, k); } catch {} }, 1.4);

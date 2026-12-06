@@ -178,13 +178,20 @@ registerCommands([
   { id: 'removeEffect', name: { de: 'Effekt entfernen (API)', en: 'Remove effect (API)' }, cat: 'fx', hidden: true, args: '{ clipId, fxId }', run: ({ clipId, fxId }) => store.edit('Effekt entfernen', () => { const c = store.clip(clipId); if (c) c.effects = c.effects.filter((f) => f.id !== fxId); }) },
   { id: 'setEffectParam', name: { de: 'Effekt-Parameter (API)', en: 'Set effect param (API)' }, cat: 'fx', hidden: true, args: '{ clipId, fxId, key, value }', run: ({ clipId, fxId, key, value }) => store.edit('Effekt', () => { const f = store.clip(clipId)?.effects.find((x) => x.id === fxId); if (!f) throw new Error('Effekt nicht gefunden'); f.params[key] = value; }) },
   { id: 'addAdjustmentWithEffect', name: { de: 'Einstellungsebene mit Effekt', en: 'Adjustment layer with effect' }, cat: 'fx', hidden: true, run: ({ type, t = store.time, dur = 3 }) => store.edit('Einstellungsebene', (p) => { const c = addSolidClip(p, frame(t), '#000000', dur, 'adjust'); c.effects.push({ id: uid('fx'), type, enabled: true, params: defaultParams(type) }); store.select([c.id]); }) },
-  { id: 'addTransition', name: { de: 'Übergang hinzufügen', en: 'Add transition' }, cat: 'fx', key: 'Ctrl+T', args: '{ type?, a?, b?, dur? }', run: ({ type = settings.defaultTransition || 'dissolve', a, b, dur } = {}) => {
+  { id: 'addTransition', name: { de: 'Übergang hinzufügen', en: 'Add transition' }, cat: 'fx', key: 'Ctrl+T', args: '{ type?, a?, b?, dur?, preview? }', run: (args = {}) => {
+    const { type = settings.defaultTransition || 'dissolve', a, b, dur } = args;
+    const autoPreview = args.preview ?? !('type' in args); // keyboard / menu: play it right away; API calls stay silent
     if (!TRANSITIONS[type]) throw new Error('Unbekannter Übergang ' + type);
     const P = store.p; let pairs = [];
     if (a && b) pairs = [[store.clip(a), store.clip(b)]];
     else {
       const s = sel().filter((c) => c.type !== 'audio');
-      const pool = s.length ? s : P.clips.filter((c) => c.type !== 'audio' && (Math.abs(c.start - store.time) < 0.6 || Math.abs(clipEnd(c) - store.time) < 0.6));
+      if (!s.length) { // nothing selected: only the ONE cut nearest to the playhead (main track wins a tie)
+        const vt = P.tracks.filter((t) => t.kind === 'video'); let best = null, bd = 0.6;
+        for (const c of P.clips) { if (c.type === 'audio') continue; const nx = P.clips.find((o) => o.trackId === c.trackId && o.id !== c.id && Math.abs(o.start - clipEnd(c)) < 1.5 / store.fps) || (P.transitions.find((t) => t.a === c.id) && store.clip(P.transitions.find((t) => t.a === c.id).b)); if (!nx) continue; const d = Math.abs(clipEnd(c) - store.time) + vt.findIndex((t) => t.id === c.trackId) * 0.001; if (d < bd) { bd = d; best = [c, nx]; } }
+        if (best) pairs = [best];
+      }
+      const pool = s.length ? s : [];
       for (const c of pool) {
         const fused = P.transitions.find((t) => t.a === c.id); const next = fused ? store.clip(fused.b) : P.clips.find((o) => o.trackId === c.trackId && Math.abs(o.start - clipEnd(c)) < 1.5 / store.fps);
         if (next) pairs.push([c, next]);
@@ -205,6 +212,7 @@ registerCommands([
       }
     });
     bus.emit('selection');
+    if (autoPreview) import('./trpreview.js').then((m) => m.playTransition(store.selTransition));
   } },
   { id: 'setTransitionDur', name: { de: 'Übergangslänge setzen (API)', en: 'Set transition length (API)' }, cat: 'fx', hidden: true, args: '{ id, dur }', run: ({ id, dur }) => store.edit('Übergangslänge', (p) => { const tr = p.transitions.find((t) => t.id === (id || store.selTransition)); if (!tr) throw new Error('Übergang?'); const d = setTransitionOverlap(p, tr, +dur); if (settings.magnet) rippleTrack(p, p.tracks.find((t) => t.kind === 'video').id); return d; }) },
   { id: 'setClipTransition', name: { de: 'Start-/End-Übergang setzen', en: 'Set intro/outro transition' }, cat: 'fx', args: '{ edge:"in"|"out"|"both", type, dur?, clipIds? }', run: ({ edge = 'in', type = 'dissolve', dur, clipIds } = {}) => {

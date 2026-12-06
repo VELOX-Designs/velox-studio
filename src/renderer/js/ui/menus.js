@@ -207,6 +207,7 @@ function settingsDialog() {
     ...numI('autosaveSec', L('Auto-Speichern (s)', 'Autosave (s)'), 15, 3600),
     ...numI('defaultStillDur', L('Bild-Dauer (s)', 'Still duration (s)'), 1, 60),
     ...chk('autoProxy', L('Auto-Proxy für große Videos', 'Auto proxy for large videos')),
+    ...chk('previewTransitions', L('Übergänge sofort vorspielen (Einfügen & Hover)', 'Play transitions right away (add & hover)')),
     ...numI('proxyAboveHeight', L('Proxy ab Höhe (px)', 'Proxy above height (px)'), 480, 8000),
     el('label', {}, L('Proxy-Auflösung', 'Proxy resolution')), proxyH,
     el('label', {}, L('Proxies in Vorschau nutzen', 'Use proxies for preview')), useProxy,

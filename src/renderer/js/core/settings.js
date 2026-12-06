@@ -34,6 +34,7 @@ const DEFAULTS = {
   rippleDefault: false,
   defaultStillDur: 5,
   defaultTransitionDur: 0.5,
+  previewTransitions: true,
   showWaveforms: true,
   showFilmstrip: true,
   recent: [],

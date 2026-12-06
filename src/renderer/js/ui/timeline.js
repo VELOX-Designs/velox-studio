@@ -784,9 +784,9 @@ async function onDrop(e) {
     for (let i = 0; i < cs.length - 1; i++) { const cut = clipEnd(cs[i]); if (Math.abs(cs[i + 1].start - cut) < 1.5 / store.fps) { const d = Math.abs(cut - x2t(x)); if (!best || d < best.d) best = { d, a: cs[i], b: cs[i + 1] }; } }
     const hc = hit?.clip && hit.clip.type !== 'audio' ? hit.clip : null;
     const tx = x2t(x);
-    if (best && (best.d < 0.6 || best.d * tl.zoom < 30)) { run('addTransition', { type, a: best.a.id, b: best.b.id }); return; }
+    if (best && (best.d < 0.6 || best.d * tl.zoom < 30)) { run('addTransition', { type, a: best.a.id, b: best.b.id, preview: true }); return; }
     if (hc) { const edge = tx < hc.start + hc.dur / 2 ? 'in' : 'out'; run('setClipTransition', { edge, type, clipIds: [hc.id] }); toast(edge === 'in' ? L('Start-Übergang gesetzt', 'Intro transition set') : L('End-Übergang gesetzt', 'Outro transition set')); return; }
-    if (best) { run('addTransition', { type, a: best.a.id, b: best.b.id }); return; }
+    if (best) { run('addTransition', { type, a: best.a.id, b: best.b.id, preview: true }); return; }
     toast(L('Übergang auf einen Clip (Anfang/Ende) oder einen Schnitt ziehen', 'Drop a transition on a clip (start/end) or a cut'));
   }
 }
