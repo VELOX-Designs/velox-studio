@@ -41,14 +41,16 @@ function targetPair() {
 }
 
 let hov = null;
+import { TRANSITIONS } from '../render/transitions.js';
 export function hoverPreview(type) {
-  if (settings.previewTransitions === false) return false;
+  if (settings.previewTransitions === false || TRANSITIONS[type]?.custom) return false;
   stopHover();
   const pair = targetPair(); if (!pair) return false;
   const t0 = store.time;
   store.begin('Übergang-Vorschau');
   let tr = pair.tr;
-  if (tr) tr.type = type;
+  if (TRANSITIONS[type]?.after && window.__wipp) tr = window.__wipp.makeWipp(store.p, store.clip(pair.a.id), store.clip(pair.b.id));
+  else if (tr) tr.type = type;
   else {
     tr = { id: uid('tr'), a: pair.a.id, b: pair.b.id, type, dur: 0, overlap: false, params: { intensity: 1, dir: 0 } };
     store.p.transitions.push(tr);

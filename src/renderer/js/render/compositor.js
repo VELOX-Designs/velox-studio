@@ -9,6 +9,7 @@ import './transitions4.js';
 import './effects2.js';
 import './effects3.js';
 import './censor.js';
+import './portal.js';
 import './effects4.js';
 import { ShapeRenderer } from './shapes.js';
 import { TextRenderer } from './text.js';
@@ -295,7 +296,7 @@ export class Compositor {
     const run = (tr, p, inMode) => {
       const d = TRANSITIONS[tr.type]; if (!d) return layer;
       const empty = this.emptyLayer(); const out = this.temp();
-      this.pass('tr_' + d.id, buildTrShader(d), null, out, { u_p: p, u_int: tr.params?.intensity ?? 1, u_dir: tr.params?.dir ?? 0 }, inMode ? { u_a: empty, u_b: layer } : { u_a: layer, u_b: empty });
+      this.pass('tr_' + d.id, buildTrShader(d), null, out, { u_p: p, u_int: tr.params?.intensity ?? 1, u_dir: tr.params?.dir ?? 0, u_shift: tr.params?.shift ?? 0.023, u_smear: tr.params?.smear ?? 0.034 }, inMode ? { u_a: empty, u_b: layer } : { u_a: layer, u_b: empty });
       this.free(empty, layer); return out;
     };
     const ti = clip.tIn, to = clip.tOut;
@@ -330,11 +331,13 @@ export class Compositor {
             this.free(acc, fx); acc = out;
           }
         } else if (L.kind === 'transition') {
+          const dc = TRANSITIONS[L.tr.type];
+          if (dc?.render) { const out = dc.render(this, L, provider, P); if (out) { acc = this.composite(acc, out, L.b.blend || 'normal'); continue; } }
           const la = this.drawClipLayer(L.a, L.ltA, provider, P) || this.emptyLayer();
           const lb = this.drawClipLayer(L.b, L.ltB, provider, P) || this.emptyLayer();
           const d = TRANSITIONS[L.tr.type] || TRANSITIONS.dissolve;
           const out = this.temp();
-          this.pass('tr_' + d.id, buildTrShader(d), null, out, { u_p: L.p, u_int: L.tr.params?.intensity ?? 1, u_dir: L.tr.params?.dir ?? 0 }, { u_a: la, u_b: lb });
+          this.pass('tr_' + d.id, buildTrShader(d), null, out, { u_p: L.p, u_int: L.tr.params?.intensity ?? 1, u_dir: L.tr.params?.dir ?? 0, u_shift: L.tr.params?.shift ?? 0.023, u_smear: L.tr.params?.smear ?? 0.034 }, { u_a: la, u_b: lb });
           this.free(la, lb);
           acc = this.composite(acc, out, L.b.blend || 'normal');
         }

@@ -35,6 +35,7 @@ const DEFAULTS = {
   defaultStillDur: 5,
   defaultTransitionDur: 0.5,
   previewTransitions: true,
+  songFollow: true,
   showWaveforms: true,
   showFilmstrip: true,
   recent: [],

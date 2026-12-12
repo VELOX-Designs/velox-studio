@@ -59,18 +59,20 @@ export function contextMenu(x, y, items) {
       const mi = el('div', { class: 'mi' + (it.disabled ? ' dis' : '') + (it.sub ? ' sub' : '') }, it.check !== undefined ? (it.check ? '✓ ' : ' ') + it.label : it.label, it.key ? el('span', { class: 'k' }, it.key) : null);
       if (it.sub) {
         let subEl = null;
-        mi.addEventListener('mouseenter', () => { m.querySelectorAll('.ctx-sub').forEach((s) => s.remove()); const r = mi.getBoundingClientRect(); subEl = build(it.sub, r.right - 2, r.top - 4); subEl.classList.add('ctx-sub'); m.appendChild(subEl); });
+        mi.addEventListener('mouseenter', () => { (m._subs || []).forEach((s) => s.remove()); const r = mi.getBoundingClientRect(); subEl = build(it.sub, r.right - 2, r.top - 4); subEl.classList.add('ctx-sub'); m._subs = [subEl]; }); // submenus live in the root so a scrolling parent never clips them
       } else {
-        mi.addEventListener('mouseenter', () => m.querySelectorAll(':scope > .ctx-sub').forEach((s) => s.remove()));
+        mi.addEventListener('mouseenter', () => { (m._subs || []).forEach((s) => s.remove()); m._subs = []; });
         mi.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); it.action?.(); });
       }
       m.appendChild(mi);
     }
     m.style.left = px + 'px'; m.style.top = py + 'px';
+    m.style.maxHeight = (innerHeight - 8) + 'px'; m.style.overflowY = 'auto'; // long menus scroll instead of running off the screen
     root.appendChild(m);
     const r = m.getBoundingClientRect();
-    if (r.right > innerWidth) m.style.left = Math.max(0, px - r.width) + 'px';
-    if (r.bottom > innerHeight) m.style.top = Math.max(0, innerHeight - r.height - 4) + 'px';
+    const mw = m.offsetWidth, mh = m.offsetHeight; // layout size – getBoundingClientRect is shrunk by the pop animation
+    if (px + mw > innerWidth) m.style.left = Math.max(0, px - mw) + 'px';
+    if (py + mh > innerHeight - 4) m.style.top = Math.max(4, innerHeight - mh - 4) + 'px';
     return m;
   };
   openMenu = build(items, x, y);

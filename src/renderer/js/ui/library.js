@@ -272,31 +272,90 @@ export async function loadInstalledFonts() {
 }
 
 // ------------------------------------------------------------------ effects
+// favourites + custom section helpers (shared by the effects and transitions tabs)
+function favSection(kind, title, tiles, sortable) {
+  const sec = el('div', { class: 'lib-section' }, el('h4', {}, title));
+  const grid = el('div', { class: 'fx-grid' }); tiles.forEach((t) => grid.appendChild(t)); sec.appendChild(grid);
+  if (sortable) for (const t of tiles) { // drag a favourite onto another one = move it there
+    t.addEventListener('dragstart', (e) => e.dataTransfer.setData('velox/fav', t.dataset.fid));
+    t.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('velox/fav')) { e.preventDefault(); t.style.outline = '2px solid var(--ac)'; } });
+    t.addEventListener('dragleave', () => (t.style.outline = ''));
+    t.addEventListener('drop', (e) => { const id = e.dataTransfer.getData('velox/fav'); t.style.outline = ''; if (id && id !== t.dataset.fid) { e.preventDefault(); import('./favs.js').then((F) => F.moveFav(kind, id, t.dataset.fid)); } });
+  }
+  return sec;
+}
+function fxTile(d) {
+  const cv = el('canvas', { width: 160, height: 90 });
+  const tile = el('div', { class: 'fx-item', draggable: 'true', title: N(d.name) + '\n' + L('Ziehen auf Clip oder Klick = auf Auswahl anwenden', 'Drag onto clip or click = apply to selection') }, cv, el('div', { class: 'nm' }, N(d.name)));
+  tile.dataset.fid = d.id;
+  tile.addEventListener('dragstart', (e) => e.dataTransfer.setData('velox/effect', d.id));
+  tile.addEventListener('click', () => { if (store.selection.size) run('applyEffect', { type: d.id }); else toast(L('Clip auswählen oder Effekt auf Clip ziehen', 'Select a clip or drag the effect onto one')); });
+  tile.addEventListener('contextmenu', (e) => { e.preventDefault(); import('./favs.js').then((F) => contextMenu(e.clientX, e.clientY, F.favMenuItems('fx', d.id))); });
+  requestIdleCallback(() => { try { renderEffectPreview(d.id, cv); } catch (e) { console.warn(d.id, e); } });
+  animateOnHover(tile, cv, (c, k) => { try { renderEffectPreview(d.id, c, k * 2); } catch {} }, 2);
+  import('./favs.js').then((F) => F.starOn(tile, 'fx', d.id));
+  return tile;
+}
+function customFxTile(p) {
+  const first = p.effects[0]?.type; const cv = el('canvas', { width: 160, height: 90 });
+  const tile = el('div', { class: 'fx-item', draggable: 'true', title: p.name + ' · ' + p.effects.map((f) => N(EFFECTS[f.type]?.name) || f.type).join(' + ') }, cv, el('div', { class: 'nm' }, '✎ ' + p.name));
+  tile.dataset.fid = p.id;
+  tile.addEventListener('click', () => import('./favs.js').then((F) => { try { F.applyCustom(p); } catch (e) { toast(e.message, 'err'); } }));
+  tile.addEventListener('contextmenu', (e) => { e.preventDefault(); import('./favs.js').then((F) => contextMenu(e.clientX, e.clientY, [...F.favMenuItems('fx', p.id), '-', ...F.customMenuItems(p)])); });
+  if (first) requestIdleCallback(() => { try { renderEffectPreview(first, cv, 0.8, p.effects[0].params); } catch {} });
+  import('./favs.js').then((F) => F.starOn(tile, 'fx', p.id));
+  return tile;
+}
+function trTile(d) {
+  const cv = el('canvas', { width: 160, height: 90 });
+  const tile = el('div', { class: 'fx-item', draggable: 'true', title: N(d.name) }, cv, el('div', { class: 'nm' }, N(d.name)));
+  tile.dataset.fid = d.id;
+  tile.addEventListener('dragstart', (e) => e.dataTransfer.setData('velox/transition', d.id));
+  let hoverT = null;
+  tile.addEventListener('mouseenter', () => { hoverT = setTimeout(() => import('./trpreview.js').then((m) => m.hoverPreview(d.id)), 300); });
+  tile.addEventListener('mouseleave', () => { clearTimeout(hoverT); import('./trpreview.js').then((m) => m.stopHover()); });
+  tile.addEventListener('dragstart', () => { clearTimeout(hoverT); import('./trpreview.js').then((m) => m.stopHover()); });
+  tile.addEventListener('click', async () => { clearTimeout(hoverT); (await import('./trpreview.js')).stopHover(); run('addTransition', { type: d.id, preview: true }).catch(() => {}); });
+  tile.addEventListener('contextmenu', (e) => { e.preventDefault(); import('./favs.js').then((F) => contextMenu(e.clientX, e.clientY, [...F.favMenuItems('tr', d.id), '-', ...[{ label: L('Als Start-Übergang auf Auswahl', 'As intro on selection'), action: () => run('setClipTransition', { edge: 'in', type: d.id }).catch(() => {}) }, { label: L('Als End-Übergang auf Auswahl', 'As outro on selection'), action: () => run('setClipTransition', { edge: 'out', type: d.id }).catch(() => {}) }, { label: L('Start + Ende auf Auswahl', 'Intro + outro on selection'), action: () => run('setClipTransition', { edge: 'both', type: d.id }).catch(() => {}) }, '-', { label: L('Als Standard-Übergang', 'Set as default'), action: () => { setSetting('defaultTransition', d.id); toast(L('Standard: ', 'Default: ') + N(d.name)); } }, { label: L('Auf alle Schnitte', 'Apply to all cuts'), action: () => run('transitionsAll', { type: d.id }) }]])); });
+  requestIdleCallback(() => { try { renderTransitionPreview(d.id, cv, 0.45); } catch (e) { console.warn(d.id, e); } });
+  animateOnHover(tile, cv, (c, k) => { try { renderTransitionPreview(d.id, c, k); } catch {} }, 1.4);
+  import('./favs.js').then((F) => F.starOn(tile, 'tr', d.id));
+  return tile;
+}
+function customTrTile(p) {
+  const cv = el('canvas', { width: 160, height: 90 });
+  const tile = el('div', { class: 'fx-item', draggable: 'true', title: p.name + ' · ' + (N(TRANSITIONS[p.type]?.name) || p.type) }, cv, el('div', { class: 'nm' }, '✎ ' + p.name));
+  tile.dataset.fid = p.id;
+  tile.addEventListener('click', () => import('./favs.js').then((F) => { try { F.applyCustom(p); } catch (e) { toast(e.message, 'err'); } }));
+  tile.addEventListener('contextmenu', (e) => { e.preventDefault(); import('./favs.js').then((F) => contextMenu(e.clientX, e.clientY, [...F.favMenuItems('tr', p.id), '-', ...F.customMenuItems(p)])); });
+  requestIdleCallback(() => { try { renderTransitionPreview(p.type, cv, 0.45); } catch {} });
+  import('./favs.js').then((F) => F.starOn(tile, 'tr', p.id));
+  return tile;
+}
+
 function effectsTab(body) {
   const q = el('input', { type: 'text', placeholder: L('Effekt suchen…', 'Search effects…'), oninput: () => fill() }); q.addEventListener('keydown', (e) => e.stopPropagation());
   body.appendChild(el('div', { class: 'lib-toolbar' }, q));
   const host = el('div', {}); body.appendChild(host);
-  const fill = () => {
+  const fill = async () => {
+    const F = await import('./favs.js');
     host.innerHTML = '';
-    const s = q.value.toLowerCase();
+    const s = q.value.toLowerCase(); const hit = (name, id) => !s || name.toLowerCase().includes(s) || String(id).includes(s);
     const cats = {};
-    for (const d of Object.values(EFFECTS)) if (d.cat !== 'color' && (!s || N(d.name).toLowerCase().includes(s) || d.id.includes(s))) (cats[d.cat] ||= []).push(d);
+    for (const d of Object.values(EFFECTS)) if (d.cat !== 'color' && d.cat !== 'custom' && hit(N(d.name), d.id)) (cats[d.cat] ||= []).push(d);
     host.appendChild(el('div', { class: 'lib-section' }, el('div', { class: 'list-item', style: { background: 'var(--bg2)' }, onclick: () => { const c = store.primaryClip(); if (c) bus.emit('inspect', c.id, 'color'); else toast(L('Clip anklicken, dann Farbe im Inspector rechts', 'Click a clip, then Color in the inspector')); } }, el('span', { class: 'ic' }, '🎨'), el('div', {}, el('b', {}, L('Farbe & Filter (alles an einem Ort)', 'Color & filters (all in one place)')), el('div', { class: 'muted', style: { fontSize: '11px' } }, L('Korrektur, Farbräder, Kurven, HSL, LUT, Filter → Inspector „Farbe“', 'Correction, wheels, curves, HSL, LUT, filters → inspector "Color"'))))));
+    const favTiles = F.favList('fx').map((id) => (EFFECTS[id] ? fxTile(EFFECTS[id]) : customFxTile(F.customById(id)))).filter((t, i) => hit(t.title, ''));
+    if (favTiles.length) host.appendChild(favSection('fx', '⭐ ' + L('Favoriten', 'Favourites') + ' · ' + L('ziehen = sortieren', 'drag = reorder'), favTiles, true));
+    const own = [...Object.values(EFFECTS).filter((d) => d.cat === 'custom' && hit(N(d.name), d.id)).map(fxTile), ...F.customPresets('fx').filter((p) => hit(p.name, p.id)).map(customFxTile)];
+    host.appendChild(favSection('fx', '🛠 ' + L('Selbst gemacht', 'Custom') + (own.length ? '' : ' · ' + L('Effekt einstellen → im Inspector „Als eigenes Preset speichern“', 'tune an effect → "Save as custom preset" in the inspector')), own, false));
     for (const [cat, list] of Object.entries(cats)) {
       const sec = el('div', { class: 'lib-section' }, el('h4', {}, N(EFFECT_CATS[cat]) || cat));
       const grid = el('div', { class: 'fx-grid' });
-      for (const d of list) {
-        const cv = el('canvas', { width: 160, height: 90 });
-        const tile = el('div', { class: 'fx-item', draggable: 'true', title: N(d.name) + '\n' + L('Ziehen auf Clip oder Klick = auf Auswahl anwenden', 'Drag onto clip or click = apply to selection') }, cv, el('div', { class: 'nm' }, N(d.name)));
-        tile.addEventListener('dragstart', (e) => e.dataTransfer.setData('velox/effect', d.id));
-        tile.addEventListener('click', () => { if (store.selection.size) run('applyEffect', { type: d.id }); else toast(L('Clip auswählen oder Effekt auf Clip ziehen', 'Select a clip or drag the effect onto one')); });
-        requestIdleCallback(() => { try { renderEffectPreview(d.id, cv); } catch (e) { console.warn(d.id, e); } });
-        animateOnHover(tile, cv, (c, k) => { try { renderEffectPreview(d.id, c, k * 2); } catch {} }, 2);
-        grid.appendChild(tile);
-      }
+      for (const d of list) grid.appendChild(fxTile(d));
       sec.appendChild(grid); host.appendChild(sec);
     }
   };
+  const off = bus.on('favs', () => { if (host.isConnected) fill(); else off?.(); });
   fill();
 }
 
@@ -306,27 +365,25 @@ function transitionsTab(body) {
     el('span', { class: 'muted', style: { flex: 1 } }, L('Auf einen Schnitt ziehen · Hover = Vorschau', 'Drag onto a cut · hover = preview')),
     el('label', { class: 'muted' }, L('Standard-Dauer', 'Default duration')),
     (() => { const i = el('input', { type: 'number', value: settings.defaultTransitionDur, step: 0.05, min: 0.05, max: 5 }); i.onchange = () => setSetting('defaultTransitionDur', +i.value); i.addEventListener('keydown', (e) => e.stopPropagation()); return i; })()));
-  const cats = {};
-  for (const d of Object.values(TRANSITIONS)) (cats[d.cat] ||= []).push(d);
-  for (const [cat, list] of Object.entries(cats)) {
-    const sec = el('div', { class: 'lib-section' }, el('h4', {}, N(TRANSITION_CATS[cat]) || cat));
-    const grid = el('div', { class: 'fx-grid' });
-    for (const d of list) {
-      const cv = el('canvas', { width: 160, height: 90 });
-      const tile = el('div', { class: 'fx-item', draggable: 'true', title: N(d.name) }, cv, el('div', { class: 'nm' }, N(d.name)));
-      tile.addEventListener('dragstart', (e) => e.dataTransfer.setData('velox/transition', d.id));
-      let hoverT = null;
-      tile.addEventListener('mouseenter', () => { hoverT = setTimeout(() => import('./trpreview.js').then((m) => m.hoverPreview(d.id)), 300); });
-      tile.addEventListener('mouseleave', () => { clearTimeout(hoverT); import('./trpreview.js').then((m) => m.stopHover()); });
-      tile.addEventListener('dragstart', () => { clearTimeout(hoverT); import('./trpreview.js').then((m) => m.stopHover()); });
-      tile.addEventListener('click', async () => { clearTimeout(hoverT); (await import('./trpreview.js')).stopHover(); run('addTransition', { type: d.id, preview: true }).catch(() => {}); });
-      tile.addEventListener('contextmenu', (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, [{ label: L('Als Start-Übergang auf Auswahl', 'As intro on selection'), action: () => run('setClipTransition', { edge: 'in', type: d.id }).catch(() => {}) }, { label: L('Als End-Übergang auf Auswahl', 'As outro on selection'), action: () => run('setClipTransition', { edge: 'out', type: d.id }).catch(() => {}) }, { label: L('Start + Ende auf Auswahl', 'Intro + outro on selection'), action: () => run('setClipTransition', { edge: 'both', type: d.id }).catch(() => {}) }, '-', { label: L('Als Standard-Übergang', 'Set as default'), action: () => { setSetting('defaultTransition', d.id); toast(L('Standard: ', 'Default: ') + N(d.name)); } }, { label: L('Auf alle Schnitte', 'Apply to all cuts'), action: () => run('transitionsAll', { type: d.id }) }]); });
-      requestIdleCallback(() => { try { renderTransitionPreview(d.id, cv, 0.45); } catch (e) { console.warn(d.id, e); } });
-      animateOnHover(tile, cv, (c, k) => { try { renderTransitionPreview(d.id, c, k); } catch {} }, 1.4);
-      grid.appendChild(tile);
+  const host = el('div', {}); body.appendChild(host);
+  const fill = async () => {
+    const F = await import('./favs.js');
+    host.innerHTML = '';
+    const favTiles = F.favList('tr').map((id) => (TRANSITIONS[id] ? trTile(TRANSITIONS[id]) : customTrTile(F.customById(id))));
+    if (favTiles.length) host.appendChild(favSection('tr', '⭐ ' + L('Favoriten', 'Favourites') + ' · ' + L('ziehen = sortieren', 'drag = reorder'), favTiles, true));
+    const own = [...Object.values(TRANSITIONS).filter((d) => d.cat === 'custom').map(trTile), ...F.customPresets('tr').map(customTrTile)];
+    host.appendChild(favSection('tr', '🛠 ' + L('Selbst gemacht', 'Custom'), own, false));
+    const cats = {};
+    for (const d of Object.values(TRANSITIONS)) if (d.cat !== 'custom') (cats[d.cat] ||= []).push(d);
+    for (const [cat, list] of Object.entries(cats)) {
+      const sec = el('div', { class: 'lib-section' }, el('h4', {}, N(TRANSITION_CATS[cat]) || cat));
+      const grid = el('div', { class: 'fx-grid' });
+      for (const d of list) grid.appendChild(trTile(d));
+      sec.appendChild(grid); host.appendChild(sec);
     }
-    sec.appendChild(grid); body.appendChild(sec);
-  }
+  };
+  const off = bus.on('favs', () => { if (host.isConnected) fill(); else off?.(); });
+  fill();
 }
 
 // ------------------------------------------------------------------ presets

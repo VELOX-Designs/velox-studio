@@ -1,5 +1,6 @@
 // Canvas timeline: multi-track editing, trimming, snapping, magnetic main track, transitions,
 // keyframe markers, waveforms, filmstrips, drag & drop from libraries and Explorer.
+import { favList as __favList, customById as __customById } from './favs.js';
 import { renderCache } from '../playback/rendercache.js';
 import { trWindow, setTransitionOverlap } from '../core/project.js';
 import { store, clipEnd, clearRange, splitAt, splitClipAt, trimClipStart, trimClipEnd, removeClip, rippleTrack, maxDurFor, sourceLength, dropBrokenTransitions, newTrack, speedAt } from '../core/project.js';
@@ -409,11 +410,13 @@ function onDown(e) {
     return;
   }
   // selection
-  const linked = tl.linkedSel && !e.altKey ? store.linked(c).map((l) => l.id) : [];
+  // clicking the SOUND of a video selects only the sound (Delete removes just the audio); clicking the picture keeps both
+  const audioOnly = c.type === 'audio' && store.linked(c).some((l) => l.type !== 'audio');
+  const linked = tl.linkedSel && !e.altKey && !audioOnly ? store.linked(c).map((l) => l.id) : [];
   if (e.ctrlKey || e.shiftKey) {
     if (store.selection.has(c.id)) { store.selection.delete(c.id); linked.forEach((i) => store.selection.delete(i)); bus.emit('selection'); }
     else store.select([c.id, ...linked], true);
-  } else if (!store.selection.has(c.id)) store.select([c.id, ...linked]);
+  } else if (!store.selection.has(c.id) || (audioOnly && store.selection.size > 1)) store.select([c.id, ...linked]);
   else { store.selection.delete(c.id); store.selection.add(c.id); bus.emit('selection'); } // make primary
   const t = x2t(x);
   if (hit.part === 'left' || hit.part === 'right') {
@@ -639,10 +642,15 @@ function onContext(e) {
     return;
   }
   const c = hit.clip;
-  if (!store.selection.has(c.id)) store.select([c.id, ...(tl.linkedSel ? store.linked(c).map((l) => l.id) : [])]);
+  const aOnly = c.type === 'audio' && store.linked(c).some((l) => l.type !== 'audio');
+  if (!store.selection.has(c.id) || aOnly) store.select([c.id, ...(tl.linkedSel && !aOnly ? store.linked(c).map((l) => l.id) : [])]);
   contextMenu(e.clientX, e.clientY, clipMenu(c, t));
 }
 
+function favTrItems(edge) {
+  const l = __favList('tr'); if (!l.length) return [];
+  return ['-', ...l.map((id) => (TRANSITIONS[id] ? { label: '★ ' + N(TRANSITIONS[id].name), action: () => run('setClipTransition', { edge, type: id }) } : { label: '★ ' + __customById(id).name, action: () => run('applyCustomPreset', { id, edge }) }))];
+}
 export function clipMenu(c, t) {
   const fx = (id) => ({ label: N(EFFECTS[id].name), action: () => run('applyEffect', { type: id }) });
   return [
@@ -663,10 +671,13 @@ export function clipMenu(c, t) {
     { label: c.muted ? L('Aktivieren', 'Enable') : L('Deaktivieren', 'Disable'), key: keyOf('toggleClipEnabled'), action: () => run('toggleClipEnabled') },
     '-',
     { label: L('Übergang hinzufügen', 'Add transition'), key: keyOf('addTransition'), action: () => run('addTransition') },
-    { label: L('Start-Übergang', 'Intro transition'), sub: [['dipblack', L('Aus Schwarz', 'From black')], ['dissolve', L('Einblenden', 'Fade in')], ['zoomin', 'Zoom In'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip Pan'], ['shape_in_circle', L('Kreis öffnen', 'Circle open')], ['blur', 'Blur'], ['none', L('Entfernen', 'Remove')]].map(([id, nm]) => ({ label: nm, action: () => run('setClipTransition', { edge: 'in', type: id }) })) },
-    { label: L('End-Übergang', 'Outro transition'), sub: [['dipblack', L('Zu Schwarz', 'To black')], ['dissolve', L('Ausblenden', 'Fade out')], ['zoomout', 'Zoom Out'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip Pan'], ['shape_out_circle', L('Kreis schließen', 'Circle close')], ['blur', 'Blur'], ['none', L('Entfernen', 'Remove')]].map(([id, nm]) => ({ label: nm, action: () => run('setClipTransition', { edge: 'out', type: id }) })) },
+    { label: '⤓ ' + L('Wipp-Ruck an diesen Schnitt', 'Wipp at this cut'), key: keyOf('wippHere'), action: () => run('wippHere') },
+    { label: '⤓ ' + L('Wipp-Ruck auf alle Schnitte…', 'Wipp on all cuts…'), key: keyOf('wippAllDialog'), action: () => run('wippAllDialog') },
+    { label: '🪟 ' + L('Fenster-Portal an diesen Schnitt…', 'Window portal at this cut…'), key: keyOf('portalDialog'), action: () => run('portalDialog') },
+    { label: L('Start-Übergang', 'Intro transition'), sub: [['wipp', 'Wipp-Ruck'], ['dipblack', L('Aus Schwarz', 'From black')], ['dissolve', L('Einblenden', 'Fade in')], ['zoomin', 'Zoom In'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip Pan'], ['shape_in_circle', L('Kreis öffnen', 'Circle open')], ['blur', 'Blur'], ['none', L('Entfernen', 'Remove')]].map(([id, nm]) => ({ label: nm, action: () => run('setClipTransition', { edge: 'in', type: id }) })).concat(favTrItems('in')) },
+    { label: L('End-Übergang', 'Outro transition'), sub: [['dipblack', L('Zu Schwarz', 'To black')], ['dissolve', L('Ausblenden', 'Fade out')], ['zoomout', 'Zoom Out'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip Pan'], ['shape_out_circle', L('Kreis schließen', 'Circle close')], ['blur', 'Blur'], ['none', L('Entfernen', 'Remove')]].map(([id, nm]) => ({ label: nm, action: () => run('setClipTransition', { edge: 'out', type: id }) })).concat(favTrItems('out')) },
     { label: L('Ein-/Ausblenden', 'Fade in/out'), action: () => run('fadeInOut') },
-    { label: L('Effekt', 'Effect'), sub: ['realism', 'color', 'glow', 'shake', 'motionblur', 'rgbsplit', 'glitch', 'gaussian', 'zoompulse', 'chromakey', 'vignette', 'letterbox'].map(fx) },
+    { label: L('Effekt', 'Effect'), sub: [...__favList('fx').map((id) => (EFFECTS[id] ? { ...fx(id), label: '★ ' + fx(id).label } : { label: '★ ' + __customById(id).name, action: () => run('applyCustomPreset', { id }) })), ...(__favList('fx').length ? ['-'] : []), ...['realism', 'color', 'glow', 'shake', 'motionblur', 'rgbsplit', 'glitch', 'gaussian', 'zoompulse', 'chromakey', 'vignette', 'letterbox'].map(fx)] },
     { label: L('Bild füllen', 'Fill frame'), action: () => run('fillFrame') },
     { label: L('Bild einpassen', 'Fit frame'), action: () => run('fitFrame') },
     '-',

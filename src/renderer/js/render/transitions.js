@@ -4,6 +4,7 @@ import { GLSL_HEADER } from './gl.js';
 
 export const TRANSITIONS = {};
 export const TRANSITION_CATS = {
+  custom: { de: 'Selbst gemacht', en: 'Custom' },
   basic: { de: 'Basis', en: 'Basic' }, zoom: { de: 'Zoom', en: 'Zoom' }, motion: { de: 'Bewegung / Velocity', en: 'Motion / Velocity' },
   slide: { de: 'Slide / Push', en: 'Slide / Push' }, mask: { de: 'Masken / Wipes', en: 'Masks / Wipes' }, glitch: { de: 'Glitch / RGB', en: 'Glitch / RGB' },
   light: { de: 'Licht / Flash', en: 'Light / Flash' }, '3d': { de: '3D', en: '3D' }, cinematic: { de: 'Cinematic', en: 'Cinematic' },
@@ -31,6 +32,14 @@ void main(){ o = tr(v_uv, clamp(u_p, 0.0, 1.0)); }`;
 }
 
 const ease = 'float e(float x){ return x<0.5?4.0*x*x*x:1.0-pow(-2.0*x+2.0,3.0)/2.0; }';
+
+// CUSTOM – Wipp-Ruck (measured from the user's reference edit): hard cut, only the first frame(s) of clip B sit
+// lower (u_shift of the frame height) and are smeared along the move (u_smear), edge pixels clamped – identical to
+// the old adjust-layer build (wave amp 0.023 + dirblur 90°, 32 taps). Window = AFTER the cut only (tr.after).
+def('wipp', { name: { de: 'Wipp-Ruck', en: 'Wipp jolt' }, cat: 'custom', dir: true, after: true,
+  glsl: `uniform float u_shift; uniform float u_smear;
+    vec4 tr(vec2 uv, float p){ vec2 m = dirv(); vec2 s = vec2(u_res.y / u_res.x, 1.0); vec2 off = -m * s * u_shift; vec2 bl = -m * s * u_smear;
+      vec4 acc = vec4(0); for (int i = 0; i < 32; i++){ float t = float(i)/31.0 - 0.5; acc += texture(u_b, clamp(clamp(uv + bl*t, 0.0, 1.0) + off, 0.0, 1.0)); } return acc/32.0; }` });
 
 // BASIC
 def('dissolve', { name: { de: 'Überblenden', en: 'Cross Dissolve' }, cat: 'basic', glsl: `vec4 tr(vec2 uv, float p){ return mix(A(uv), Bt(uv), p); }` });

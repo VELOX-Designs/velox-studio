@@ -180,6 +180,7 @@ registerCommands([
   { id: 'addAdjustmentWithEffect', name: { de: 'Einstellungsebene mit Effekt', en: 'Adjustment layer with effect' }, cat: 'fx', hidden: true, run: ({ type, t = store.time, dur = 3 }) => store.edit('Einstellungsebene', (p) => { const c = addSolidClip(p, frame(t), '#000000', dur, 'adjust'); c.effects.push({ id: uid('fx'), type, enabled: true, params: defaultParams(type) }); store.select([c.id]); }) },
   { id: 'addTransition', name: { de: 'Übergang hinzufügen', en: 'Add transition' }, cat: 'fx', key: 'Ctrl+T', args: '{ type?, a?, b?, dur?, preview? }', run: (args = {}) => {
     const { type = settings.defaultTransition || 'dissolve', a, b, dur } = args;
+    if (TRANSITIONS[type]?.custom) return run('portalDialog'); // needs its own setup (glass outline + tracking)
     const autoPreview = args.preview ?? !('type' in args); // keyboard / menu: play it right away; API calls stay silent
     if (!TRANSITIONS[type]) throw new Error('Unbekannter Übergang ' + type);
     const P = store.p; let pairs = [];
@@ -205,6 +206,8 @@ registerCommands([
         // fuse the two clips: B slides under A by the transition length
         let ex = p.transitions.find((t) => t.a === x.id && t.b === y.id);
         if (!ex) { ex = { id: uid('tr'), a: x.id, b: y.id, type, dur: 0, overlap: false, params: { intensity: 1, dir: 0 } }; p.transitions.push(ex); }
+        if (TRANSITIONS[type]?.after) { import('./wipp.js'); const W = window.__wipp; if (W) { W.makeWipp(p, x, y); store.selTransition = ex.id; continue; } }
+        if (ex.after) { delete ex.after; }
         ex.type = type;
         if (!ex.overlap && Math.abs(clipEnd(x) - y.start) > 1e-3) { const d0 = clipEnd(x) - y.start; for (const o of p.clips) if (o.trackId === y.trackId && o.start >= y.start - 1e-4) o.start += d0; }
         setTransitionOverlap(p, ex, dur || ex.dur || settings.defaultTransitionDur || 1);

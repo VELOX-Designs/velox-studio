@@ -7,6 +7,7 @@ import { GLSL_HEADER } from './gl.js';
 
 export const EFFECTS = {};
 export const EFFECT_CATS = {
+  custom: { de: 'Selbst gemacht', en: 'Custom' },
   color: { de: 'Farbe', en: 'Color' },
   realism: { de: 'Realismus / KI', en: 'Realism / AI' },
   blur: { de: 'Unschärfe', en: 'Blur' },

@@ -127,11 +127,13 @@ class Store {
     bus.emit('changed', 'load');
   }
   snapshot() { return JSON.stringify(this.p); }
+  // hooks that adjust the project right after a user edit, inside the same undo step (e.g. song follows a front trim)
+  runPostEdit(before) { if (!postEditHooks.length || this._inHook) return; this._inHook = true; try { let b = null; for (const h of postEditHooks) h(this.p, () => (b ||= JSON.parse(before))); } finally { this._inHook = false; } }
   // wrap a mutation into a single undo step
   edit(label, fn) {
     const before = this.snapshot();
     let r;
-    try { r = fn(this.p); } catch (e) { this.p = JSON.parse(before); throw e; }
+    try { r = fn(this.p); this.runPostEdit(before); } catch (e) { this.p = JSON.parse(before); throw e; }
     const after = this.snapshot();
     if (after !== before) {
       this.undoStack.push({ label, data: before });
@@ -148,6 +150,7 @@ class Store {
   touch() { bus.emit('changed', 'live'); }
   end() {
     if (!this._pending) return;
+    try { this.runPostEdit(this._pending.data); } catch (e) { console.warn('postEdit', e); }
     const after = this.snapshot();
     if (after !== this._pending.data) {
       this.undoStack.push(this._pending);
@@ -297,7 +300,10 @@ export function splitAt(p, t, onlyIds = null) {
 
 // time window of a transition: overlap transitions = the region where clip B lies under clip A,
 // classic ones are centred on the cut
+export const postEditHooks = [];
 export function trWindow(tr, a, b) {
+  if (tr.after) { const c = clipEnd(a); return [c, c + tr.dur]; }
+  if (tr.before) { const c = clipEnd(a); return [c - tr.dur, c]; } // e.g. window portal: lives in the end of A // e.g. Wipp-Ruck: only the first frames of B
   if (tr.overlap) return [b.start, clipEnd(a)];
   const cut = clipEnd(a), h = tr.dur / 2; return [cut - h, cut + h];
 }

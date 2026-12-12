@@ -37,6 +37,10 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | 🎬 **Schnitt** | Magnetische Timeline, Schneiden am Playhead, Snapping mit Einrast-Linie, Sequenzen, Multicam, Quell-Monitor, **Render-Cache** (grüner Balken = läuft flüssig, rendert in Pausen automatisch vor) |
 | 🧩 **Vorlagen** | **Vorlagen Eigene** (nachgebaut aus echten Edits) + 177 TikTok-/Cinematic-Vorlagen (Car Edits, Blaulicht, Hype, Gaming/RP …) – **auch ein einziges langes Video reicht, die KI sucht die besten Stellen**. Eigene Vorlagen aus deinem Edit oder aus einem fertigen Video (Schnitte 1:1) |
 | 🌀 **Übergänge** | **1100+** GPU-Übergänge, die die Clips verschmelzen – Länge frei einstellbar |
+| ⤓ **Wipp-Ruck** | Harter Schnitt mit 1-Frame-Ruck (Bild 2,3 % tiefer + vertikale Schmiere) – als echter Übergang, wandert beim Trimmen mit; mit einem Klick auf alle Schnitte (Logo/Outro auslassbar) |
+| 🪟 **Fenster-Portal** | Scheibe anklicken → VELOX verfolgt sie, der nächste Clip leuchtet perspektivisch IN der Scheibe auf, die Kamera fliegt hinein (Bewegungsunschärfe) und landet exakt auf dem nächsten Clip |
+| ⭐ **Favoriten & Selbst gemacht** | Stern an jedem Effekt/Übergang, Favoriten oben in Bibliothek, Inspector und Rechtsklick-Menü (per Ziehen sortierbar); eigene Presets aus Effekten oder Übergängen speichern |
+| 🎵 **Song mitschieben** | Schneidest du vorne etwas weg, rutscht der Song mit – die Schnitte bleiben auf ihren Beats; der Song endet mit dem Bild (Fade-out) |
 | 🎨 **Effekte & Farbe** | 185 Effekte, Filter/Looks, Farbräder, Kurven, LUTs, 3D-Ebenen mit Kamera, Keyframes & Graph-Editor |
 | 🎚 **Song-Stems** | KI zerlegt Songs in Gesang, Drums, Bass, Rest (+ Instrumental) – lokal (HT-Demucs) |
 | ✂ **KI-Ausschneiden** | Auto oder Person anklicken → folgt durch den ganzen Clip, als eigene Ebene (Text dahinter, Hintergrund unscharf) |

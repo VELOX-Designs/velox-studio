@@ -1,5 +1,6 @@
 // Right panel: context-sensitive inspector (video, text, effects, color, speed, audio, AI/tracking,
 // transition, project settings).
+import { favList, isFav, toggleFav, customById, customPresets, saveFxPreset, saveTrPreset } from './favs.js';
 import { store, clipEnd, setClipRamp, setClipSpeed, sourceLength, avgSpeed, setTransitionOverlap } from '../core/project.js';
 import { bus, el, $, deepClone, uid, tc } from '../core/util.js';
 import { L, N } from '../core/i18n.js';
@@ -96,20 +97,46 @@ function projectPanel() {
 }
 
 // ------------------------------------------------------------------ transition
+function portalParams(tr) {
+  const P = tr.params || {}; const o = { glow: (P.glow ?? 0) * 100, push: (P.push ?? 0.5) * 100, ease: P.ease ?? 1.6, sub: P.sub ?? 16, hp: P.hp ?? 0.5, shade: P.shade ?? 0.38, night: P.night ?? 0.3, len: tr.dur };
+  const set = (k, v) => store.edit('Portal', () => { if (k === 'len') tr.dur = v; else tr.params[k] = k === 'glow' || k === 'push' ? v / 100 : v; });
+  const np = (label, key, min, max, step) => numberProp({ label, obj: o, key, min, max, step, keyframes: false, ltFn: () => 0, onChange: (v) => set(key, v) });
+  return el('div', {},
+    np(L('Aufleuchten (% des Fensters)', 'Glow (% of window)'), 'glow', 0, 95, 1), np(L('Flug ab (%)', 'Flight from (%)'), 'push', 2, 98, 1),
+    selectProp({ label: 'Ease', value: P.mode || 'in', options: [['in', 'Ease-in'], ['inout', 'Ease-in-out']], onChange: (v) => set('mode', v) }),
+    np(L('Ease-Stärke', 'Ease power'), 'ease', 1, 3, 0.05), np(L('Unschärfe (Sub-Frames)', 'Blur (sub-frames)'), 'sub', 1, 24, 1),
+    np(L('Glas-Details', 'Glass detail'), 'hp', 0, 1.5, 0.01), np(L('Abdunkeln', 'Shade'), 'shade', 0, 0.8, 0.01), np(L('Leuchten', 'Glow gain'), 'night', 0, 1, 0.01),
+    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => run('portalCorrect') }, '✎ ' + L('Tracking korrigieren', 'Correct tracking')), el('button', { class: 'btn small', onclick: () => run('portalDialog') }, '↻ ' + L('Neu einrichten', 'Set up again'))));
+}
+function wippParams(tr) {
+  const P = { shift: (tr.params?.shift ?? 0.023) * 100, smear: (tr.params?.smear ?? 0.034) * 100, frames: Math.round(tr.dur * store.fps) };
+  const set = (k, v) => store.edit('Wipp', () => { tr.params ||= {}; if (k === 'frames') tr.dur = Math.max(1, Math.round(v)) / store.fps; else tr.params[k] = v / 100; });
+  return el('div', {},
+    numberProp({ label: L('Verschiebung (% Höhe)', 'Shift (% height)'), obj: P, key: 'shift', min: 0, max: 15, step: 0.1, keyframes: false, ltFn: () => 0, onChange: (v) => set('shift', v) }),
+    numberProp({ label: L('Schmiere (% Höhe)', 'Smear (% height)'), obj: P, key: 'smear', min: 0, max: 20, step: 0.1, keyframes: false, ltFn: () => 0, onChange: (v) => set('smear', v) }),
+    numberProp({ label: L('Dauer (Frames)', 'Duration (frames)'), obj: P, key: 'frames', min: 1, max: 12, step: 1, keyframes: false, ltFn: () => 0, onChange: (v) => set('frames', v) }),
+    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => store.edit('Wipp', () => { tr.params = { ...tr.params, shift: 0.023, smear: 0.034, dir: 3 }; tr.dur = Math.max(1, Math.round(store.fps / 30)) / store.fps; }) }, L('Standard (2,3 % / 3,4 % / unten)', 'Default'))));
+}
 function transitionPanel() {
   const tr = store.p.transitions.find((t) => t.id === store.selTransition); if (!tr) return el('div');
   const d = TRANSITIONS[tr.type];
   const opts = Object.values(TRANSITIONS).map((x) => [x.id, N(x.name)]);
   const durObj = { v: tr.dur }, intObj = { v: tr.params?.intensity ?? 1 };
   return el('div', {}, section(L('Übergang', 'Transition'), [
-    selectProp({ label: L('Typ', 'Type'), value: tr.type, options: opts, onChange: (v) => store.edit('Übergang', () => { tr.type = v; }) }),
-    (() => { const a = store.clip(tr.a), b = store.clip(tr.b); const mx = Math.max(0.1, Math.min(a.dur, b.dur) - 1 / store.fps);
+    selectProp({ label: L('Typ', 'Type'), value: tr.type, options: opts, onChange: (v) => run('addTransition', { type: v, a: tr.a, b: tr.b, preview: true }) }),
+    el('div', { class: 'row', style: { gap: '6px' } },
+      el('button', { class: 'btn small', onclick: () => { toggleFav('tr', tr.type); bus.emit('selection'); } }, isFav('tr', tr.type) ? '★ ' + L('Favorit', 'Favourite') : '☆ ' + L('Zu Favoriten', 'Add to favourites')),
+      el('button', { class: 'btn small', onclick: () => saveTrPreset(tr).catch((e) => toast(e.message, 'err')) }, '🛠 ' + L('Als eigenes Preset', 'Save as custom'))),
+    favList('tr').length ? el('div', { class: 'chips' }, ...favList('tr').map((id) => el('span', { class: 'chip' + (tr.type === id ? ' on' : ''), onclick: () => (TRANSITIONS[id] ? run('addTransition', { type: id, a: tr.a, b: tr.b, preview: true }) : run('applyCustomPreset', { id, a: tr.a, b: tr.b })) }, '★ ' + (TRANSITIONS[id] ? N(TRANSITIONS[id].name) : customById(id).name)))) : null,
+    d?.after ? wippParams(tr) : null,
+    tr.type === 'portal' ? portalParams(tr) : null,
+    d?.after ? null : (() => { const a = store.clip(tr.a), b = store.clip(tr.b); const mx = Math.max(0.1, Math.min(a.dur, b.dur) - 1 / store.fps);
       return el('div', {}, numberProp({ label: L('Länge (s)', 'Length (s)'), obj: durObj, key: 'v', min: 2 / store.fps, max: Math.min(30, mx), step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { if (tr.overlap) setTransitionOverlap(store.p, tr, v); else tr.dur = Math.min(v, a.dur, b.dur); } }),
         el('div', { class: 'chips' }, ...[0.25, 0.5, 1, 2, 3, 5, 10].map((v) => el('span', { class: 'chip' + (Math.abs(tr.dur - v) < 0.01 ? ' on' : '') + (v > mx ? ' dis' : ''), onclick: () => run('setTransitionDur', { id: tr.id, dur: v }) }, v + ' s'))),
         el('div', { class: 'muted', style: { fontSize: '11px' } }, L(`Max. ${mx.toFixed(2)} s (kürzester der beiden Clips). Ränder des Übergangs in der Timeline ziehen ändert die Länge ebenfalls.`, `Max ${mx.toFixed(2)} s. Dragging the transition edges in the timeline also changes the length.`))); })(),
-    numberProp({ label: L('Intensität', 'Intensity'), obj: intObj, key: 'v', min: 0, max: 2, step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { tr.params ||= {}; tr.params.intensity = v; } }),
+    d?.after ? null : numberProp({ label: L('Intensität', 'Intensity'), obj: intObj, key: 'v', min: 0, max: 2, step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { tr.params ||= {}; tr.params.intensity = v; } }),
     d?.dir ? selectProp({ label: L('Richtung', 'Direction'), value: tr.params?.dir ?? 0, options: DIRS[settings.lang] || DIRS.de, onChange: (v) => store.edit('Richtung', () => { tr.params ||= {}; tr.params.dir = v; }) }) : null,
-    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => run('transitionsAll', { type: tr.type, dur: tr.dur }) }, L('Auf alle Schnitte anwenden', 'Apply to all cuts')),
+    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => (d?.after ? run('wippAllDialog') : run('transitionsAll', { type: tr.type, dur: tr.dur })) }, L('Auf alle Schnitte anwenden', 'Apply to all cuts')),
       el('button', { class: 'btn small danger', onclick: () => run('delete') }, L('Löschen', 'Delete'))),
   ]));
 }
@@ -163,7 +190,8 @@ function edgeTr(c) {
       cur && TRANSITIONS[cur.type]?.dir ? selectProp({ label: L('Richtung', 'Direction'), value: cur.params?.dir ?? 0, options: DIRS[settings.lang] || DIRS.de, onChange: (v) => set((t) => { t.params ||= {}; t.params.dir = v; }) }) : null);
   };
   return [row('in', L('Start (Eingang)', 'Intro (in)')), row('out', L('Ende (Ausgang)', 'Outro (out)')),
-    el('div', { class: 'chips' }, ...[['dipblack', L('Schwarz', 'Black')], ['dissolve', 'Fade'], ['zoomin', 'Zoom'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip'], ['shape_in_circle', L('Kreis', 'Circle')]].map(([id, nm]) =>
+    favList('tr').length ? el('div', { class: 'chips' }, ...favList('tr').map((id) => el('span', { class: 'chip', title: L('Favorit als Start- und End-Übergang', 'Favourite as intro and outro'), onclick: () => (TRANSITIONS[id] ? run('setClipTransition', { edge: TRANSITIONS[id].after ? 'in' : 'both', type: id, clipIds: [c.id] }) : run('applyCustomPreset', { id, edge: 'both', clipIds: [c.id] })) }, '★ ' + (TRANSITIONS[id] ? N(TRANSITIONS[id].name) : customById(id).name)))) : null,
+    el('div', { class: 'chips' }, el('span', { class: 'chip', title: L('Wipp-Ruck als Start-Übergang', 'Wipp as intro'), onclick: () => run('setClipTransition', { edge: 'in', type: 'wipp', dur: 1 / 30, clipIds: [c.id] }) }, '⤓ Wipp'), ...[['dipblack', L('Schwarz', 'Black')], ['dissolve', 'Fade'], ['zoomin', 'Zoom'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip'], ['shape_in_circle', L('Kreis', 'Circle')]].map(([id, nm]) =>
       el('span', { class: 'chip', onclick: () => run('setClipTransition', { edge: 'both', type: id, clipIds: [c.id] }) }, nm + ' ⇄')))];
 }
 
@@ -246,10 +274,16 @@ function effectsPanel(c, lt) {
   const add = el('button', { class: 'btn small primary', onclick: (e) => {
     const cats = {};
     for (const d of Object.values(EFFECTS)) (cats[d.cat] ||= []).push(d);
-    contextMenu(e.clientX, e.clientY, Object.entries(cats).map(([k, list]) => ({ label: N(EFFECT_CATS[k]) || k, sub: list.map((d) => ({ label: N(d.name), action: () => run('applyEffect', { type: d.id }) })) })));
+    const favItems = favList('fx').map((id) => (EFFECTS[id] ? { label: '★ ' + N(EFFECTS[id].name), action: () => run('applyEffect', { type: id }) } : { label: '★ ' + customById(id).name, action: () => run('applyCustomPreset', { id, clipIds: [c.id] }) }));
+    const own = [...Object.values(EFFECTS).filter((d) => d.cat === 'custom').map((d) => ({ label: N(d.name), action: () => run('applyEffect', { type: d.id }) })), ...customPresets('fx').map((p) => ({ label: '✎ ' + p.name, action: () => run('applyCustomPreset', { id: p.id, clipIds: [c.id] }) }))];
+    contextMenu(e.clientX, e.clientY, [
+      ...(favItems.length ? [{ label: '⭐ ' + L('Favoriten', 'Favourites'), sub: favItems }] : []),
+      ...(own.length ? [{ label: '🛠 ' + L('Selbst gemacht', 'Custom'), sub: own }] : []),
+      ...(favItems.length || own.length ? ['-'] : []),
+      ...Object.entries(cats).filter(([k]) => k !== 'custom').map(([k, list]) => ({ label: N(EFFECT_CATS[k]) || k, sub: list.map((d) => ({ label: (isFav('fx', d.id) ? '★ ' : '') + N(d.name), action: () => run('applyEffect', { type: d.id }) })) }))]);
   } }, '+ ' + L('Effekt hinzufügen', 'Add effect'));
   wrap.appendChild(el('div', { class: 'row', style: { padding: '8px 0' } }, add,
-    el('button', { class: 'btn small', onclick: () => run('savePresetFromClip') }, L('Als Preset speichern', 'Save as preset')),
+    el('button', { class: 'btn small', title: L('Alle Effekte dieses Clips als eigenes Preset unter „Selbst gemacht“', 'All effects of this clip as a custom preset'), onclick: () => saveFxPreset(c).catch((e) => toast(e.message, 'err')) }, '🛠 ' + L('Als eigenes Preset', 'Save as custom')),
     el('button', { class: 'btn small', onclick: () => run('copyEffects') }, L('Kopieren', 'Copy')),
     el('button', { class: 'btn small', onclick: () => run('pasteEffects') }, L('Einfügen', 'Paste'))));
   if (!c.effects.length) wrap.appendChild(el('div', { class: 'insp-empty' }, L('Keine Effekte. Effekte aus der Bibliothek (links) auf den Clip ziehen oder oben hinzufügen.', 'No effects. Drag effects from the library onto the clip or add one above.')));
@@ -279,6 +313,8 @@ export function effectCard(c, fx, idx, lt) {
     el('div', { class: 'fx-h' },
       el('input', { type: 'checkbox', checked: fx.enabled, onchange: (e) => store.edit('Effekt an/aus', () => { fx.enabled = e.target.checked; }) }),
       el('span', { style: { flex: 1 } }, N(d.name)),
+      el('button', { class: 'icon-btn', title: L('Favorit', 'Favourite'), style: { color: isFav('fx', fx.type) ? '#ffd400' : '' }, onclick: () => { toggleFav('fx', fx.type); bus.emit('selection'); } }, isFav('fx', fx.type) ? '★' : '☆'),
+      el('button', { class: 'icon-btn', title: L('Mit diesen Werten als eigenes Preset speichern', 'Save with these values as custom preset'), onclick: () => saveFxPreset(c, [fx.id]).catch((e) => toast(e.message, 'err')) }, '💾'),
       el('button', { class: 'icon-btn', title: L('Nach oben', 'Move up'), onclick: () => store.edit('Reihenfolge', () => { if (idx > 0) [c.effects[idx - 1], c.effects[idx]] = [c.effects[idx], c.effects[idx - 1]]; }) }, '↑'),
       el('button', { class: 'icon-btn', title: L('Nach unten', 'Move down'), onclick: () => store.edit('Reihenfolge', () => { if (idx < c.effects.length - 1) [c.effects[idx + 1], c.effects[idx]] = [c.effects[idx], c.effects[idx + 1]]; }) }, '↓'),
       el('button', { class: 'icon-btn', title: 'Reset', onclick: () => store.edit('Reset', () => { fx.params = defaultParams(fx.type); }) }, '⟲'),
