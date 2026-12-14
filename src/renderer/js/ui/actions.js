@@ -168,6 +168,7 @@ registerCommands([
   // ---------------------------------------------------------------- effects / transitions / presets
   { id: 'applyEffect', name: { de: 'Effekt anwenden', en: 'Apply effect' }, cat: 'fx', args: '{ type, params?, clipIds? }', run: ({ type, params, clipIds }) => {
     if (!EFFECTS[type]) throw new Error('Unbekannter Effekt ' + type);
+    if (EFFECTS[type].setup && !params) return run(EFFECTS[type].setup, clipIds?.length ? { clipId: clipIds[0] } : {}); // tools that need their own setup (cutout, marker)
     const s = clipIds ? clipIds.map((i) => store.clip(i)).filter(Boolean) : needSel();
     const targets = s.filter((c) => c.type !== 'audio');
     if (!targets.length) throw new Error(L('Effekte gehen nur auf Video/Bild/Text', 'Effects apply to visual clips'));
@@ -180,7 +181,7 @@ registerCommands([
   { id: 'addAdjustmentWithEffect', name: { de: 'Einstellungsebene mit Effekt', en: 'Adjustment layer with effect' }, cat: 'fx', hidden: true, run: ({ type, t = store.time, dur = 3 }) => store.edit('Einstellungsebene', (p) => { const c = addSolidClip(p, frame(t), '#000000', dur, 'adjust'); c.effects.push({ id: uid('fx'), type, enabled: true, params: defaultParams(type) }); store.select([c.id]); }) },
   { id: 'addTransition', name: { de: 'Übergang hinzufügen', en: 'Add transition' }, cat: 'fx', key: 'Ctrl+T', args: '{ type?, a?, b?, dur?, preview? }', run: (args = {}) => {
     const { type = settings.defaultTransition || 'dissolve', a, b, dur } = args;
-    if (TRANSITIONS[type]?.custom) return run('portalDialog'); // needs its own setup (glass outline + tracking)
+    if (TRANSITIONS[type]?.custom) return run(TRANSITIONS[type].setup || 'portalDialog'); // needs its own setup (glass outline + tracking)
     const autoPreview = args.preview ?? !('type' in args); // keyboard / menu: play it right away; API calls stay silent
     if (!TRANSITIONS[type]) throw new Error('Unbekannter Übergang ' + type);
     const P = store.p; let pairs = [];

@@ -39,6 +39,7 @@ async function boot() {
   await import('./ui/wipp.js');
   await import('./ui/songfollow.js');
   await import('./ui/portal.js');
+  await import('./ui/besonders.js');
   await import('./ui/exporter.js');
   await import('./ai/tools.js');
   await import('./ai/neural.js');

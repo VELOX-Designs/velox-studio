@@ -130,13 +130,14 @@ function transitionPanel() {
     favList('tr').length ? el('div', { class: 'chips' }, ...favList('tr').map((id) => el('span', { class: 'chip' + (tr.type === id ? ' on' : ''), onclick: () => (TRANSITIONS[id] ? run('addTransition', { type: id, a: tr.a, b: tr.b, preview: true }) : run('applyCustomPreset', { id, a: tr.a, b: tr.b })) }, '★ ' + (TRANSITIONS[id] ? N(TRANSITIONS[id].name) : customById(id).name)))) : null,
     d?.after ? wippParams(tr) : null,
     tr.type === 'portal' ? portalParams(tr) : null,
-    d?.after ? null : (() => { const a = store.clip(tr.a), b = store.clip(tr.b); const mx = Math.max(0.1, Math.min(a.dur, b.dur) - 1 / store.fps);
+    window.__besTr?.(tr) || null,
+    d?.after || d?.custom ? null : (() => { const a = store.clip(tr.a), b = store.clip(tr.b); const mx = Math.max(0.1, Math.min(a.dur, b.dur) - 1 / store.fps);
       return el('div', {}, numberProp({ label: L('Länge (s)', 'Length (s)'), obj: durObj, key: 'v', min: 2 / store.fps, max: Math.min(30, mx), step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { if (tr.overlap) setTransitionOverlap(store.p, tr, v); else tr.dur = Math.min(v, a.dur, b.dur); } }),
         el('div', { class: 'chips' }, ...[0.25, 0.5, 1, 2, 3, 5, 10].map((v) => el('span', { class: 'chip' + (Math.abs(tr.dur - v) < 0.01 ? ' on' : '') + (v > mx ? ' dis' : ''), onclick: () => run('setTransitionDur', { id: tr.id, dur: v }) }, v + ' s'))),
         el('div', { class: 'muted', style: { fontSize: '11px' } }, L(`Max. ${mx.toFixed(2)} s (kürzester der beiden Clips). Ränder des Übergangs in der Timeline ziehen ändert die Länge ebenfalls.`, `Max ${mx.toFixed(2)} s. Dragging the transition edges in the timeline also changes the length.`))); })(),
-    d?.after ? null : numberProp({ label: L('Intensität', 'Intensity'), obj: intObj, key: 'v', min: 0, max: 2, step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { tr.params ||= {}; tr.params.intensity = v; } }),
-    d?.dir ? selectProp({ label: L('Richtung', 'Direction'), value: tr.params?.dir ?? 0, options: DIRS[settings.lang] || DIRS.de, onChange: (v) => store.edit('Richtung', () => { tr.params ||= {}; tr.params.dir = v; }) }) : null,
-    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => (d?.after ? run('wippAllDialog') : run('transitionsAll', { type: tr.type, dur: tr.dur })) }, L('Auf alle Schnitte anwenden', 'Apply to all cuts')),
+    d?.after || d?.custom ? null : numberProp({ label: L('Intensität', 'Intensity'), obj: intObj, key: 'v', min: 0, max: 2, step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { tr.params ||= {}; tr.params.intensity = v; } }),
+    d?.dir && !d?.custom ? selectProp({ label: L('Richtung', 'Direction'), value: tr.params?.dir ?? 0, options: DIRS[settings.lang] || DIRS.de, onChange: (v) => store.edit('Richtung', () => { tr.params ||= {}; tr.params.dir = v; }) }) : null,
+    el('div', { class: 'row' }, d?.custom ? null : el('button', { class: 'btn small', onclick: () => (d?.after ? run('wippAllDialog') : run('transitionsAll', { type: tr.type, dur: tr.dur })) }, L('Auf alle Schnitte anwenden', 'Apply to all cuts')),
       el('button', { class: 'btn small danger', onclick: () => run('delete') }, L('Löschen', 'Delete'))),
   ]));
 }
@@ -303,6 +304,7 @@ export function effectCard(c, fx, idx, lt) {
     else if (q.type === 'bool') body.appendChild(boolProp({ label, value: fx.params[q.k], onChange: (v) => store.edit('Effekt', () => { fx.params[q.k] = v; }) }));
     else if (q.type === 'select') body.appendChild(selectProp({ label, value: fx.params[q.k], options: q.options, onChange: (v) => store.edit('Effekt', () => { fx.params[q.k] = v; }) }));
     else if (q.type === 'path') continue;
+    else if (q.type === 'text') body.appendChild(el('div', { class: 'prop wide' }, el('label', {}, label), el('input', { type: 'text', value: fx.params[q.k] ?? '', style: { flex: 1, minWidth: 0 }, onchange: (e) => store.edit('Effekt', () => { fx.params[q.k] = e.target.value; }) })));
     else if (q.type === 'file') body.appendChild(el('div', { class: 'prop wide' }, el('label', {}, label), el('div', { class: 'row', style: { margin: 0, flexWrap: 'nowrap', minWidth: 0 } },
       el('button', { class: 'btn small', onclick: async () => { const r = await ipcRenderer.invoke('dialog:open', { filters: [{ name: 'LUT', extensions: q.filter || ['*'] }], properties: ['openFile'] }); if (!r.canceled) store.edit('LUT', () => { fx.params[q.k] = r.filePaths[0]; }); } }, L('Wählen…', 'Choose…')),
       el('span', { class: 'muted', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fx.params[q.k] ? require('path').basename(fx.params[q.k]) : '—')), el('span')));

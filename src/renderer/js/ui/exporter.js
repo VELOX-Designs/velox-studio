@@ -271,6 +271,7 @@ export class ExportProvider {
     return [Math.max(2, Math.round((m.width * k) / 2) * 2), Math.max(2, Math.round((m.height * k) / 2) * 2)];
   }
   async prepare(t) {
+    if (!this._cuts) { this._cuts = true; await (await import('../render/cutimg.js')).preloadCutImages(this.P); }
     const need = neededClips(this.P, t);
     this.frames.clear();
     for (const { clip, lt } of need) {

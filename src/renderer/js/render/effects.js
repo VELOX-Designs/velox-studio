@@ -37,7 +37,7 @@ export function defaultParams(id) {
 }
 
 export function buildFxShader(d) {
-  const uni = (d.params || []).filter((q) => q.type !== 'curve' && q.type !== 'file' && q.type !== 'path').map((q) => {
+  const uni = (d.params || []).filter((q) => q.type !== 'curve' && q.type !== 'file' && q.type !== 'path' && q.type !== 'text').map((q) => {
     const t = q.type === 'color' ? 'vec3' : 'float';
     return `uniform ${t} u_${q.k};`;
   }).join('\n');

@@ -674,6 +674,12 @@ export function clipMenu(c, t) {
     { label: '⤓ ' + L('Wipp-Ruck an diesen Schnitt', 'Wipp at this cut'), key: keyOf('wippHere'), action: () => run('wippHere') },
     { label: '⤓ ' + L('Wipp-Ruck auf alle Schnitte…', 'Wipp on all cuts…'), key: keyOf('wippAllDialog'), action: () => run('wippAllDialog') },
     { label: '🪟 ' + L('Fenster-Portal an diesen Schnitt…', 'Window portal at this cut…'), key: keyOf('portalDialog'), action: () => run('portalDialog') },
+    { label: '🛠 ' + L('Selbst gemacht', 'Custom'), sub: [
+      { label: '🚀 ' + L('Fly-in an diesen Schnitt…', 'Fly-in at this cut…'), action: () => run('flyinDialog') },
+      { label: '✈ ' + L('Sturzflug in den Drop…', 'Nosedive into the drop…'), action: () => run('diveDialog') },
+      { label: '💡 ' + L('Lichter gehen an (Marker/Beat)', 'Lights switch on'), action: () => run('lightsOn', { clipId: c.id }) },
+      { label: '🪪 ' + L('Namens-Karte am Playhead…', 'Name card at playhead…'), action: () => run('nameCardDialog') }] },
+    { label: '✂ ' + L('Sprungschnitt-Block', 'Jump-cut block'), key: keyOf('jumpCutBlock'), sub: [2, 3, 4].map((n) => ({ label: n + ' ' + L('Teile', 'pieces'), action: () => run('jumpCutBlock', { clipId: c.id, pieces: n }) })).concat(['-'], [2, 3, 4].map((n) => ({ label: n + ' ' + L('Teile – nur auf Blaulicht an', 'pieces – on blue light only'), action: () => run('jumpCutBlock', { clipId: c.id, pieces: n, blueOnly: true }) }))) },
     { label: L('Start-Übergang', 'Intro transition'), sub: [['wipp', 'Wipp-Ruck'], ['dipblack', L('Aus Schwarz', 'From black')], ['dissolve', L('Einblenden', 'Fade in')], ['zoomin', 'Zoom In'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip Pan'], ['shape_in_circle', L('Kreis öffnen', 'Circle open')], ['blur', 'Blur'], ['none', L('Entfernen', 'Remove')]].map(([id, nm]) => ({ label: nm, action: () => run('setClipTransition', { edge: 'in', type: id }) })).concat(favTrItems('in')) },
     { label: L('End-Übergang', 'Outro transition'), sub: [['dipblack', L('Zu Schwarz', 'To black')], ['dissolve', L('Ausblenden', 'Fade out')], ['zoomout', 'Zoom Out'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip Pan'], ['shape_out_circle', L('Kreis schließen', 'Circle close')], ['blur', 'Blur'], ['none', L('Entfernen', 'Remove')]].map(([id, nm]) => ({ label: nm, action: () => run('setClipTransition', { edge: 'out', type: id }) })).concat(favTrItems('out')) },
     { label: L('Ein-/Ausblenden', 'Fade in/out'), action: () => run('fadeInOut') },

@@ -303,7 +303,7 @@ export function splitAt(p, t, onlyIds = null) {
 export const postEditHooks = [];
 export function trWindow(tr, a, b) {
   if (tr.after) { const c = clipEnd(a); return [c, c + tr.dur]; }
-  if (tr.before) { const c = clipEnd(a); return [c - tr.dur, c]; } // e.g. window portal: lives in the end of A // e.g. Wipp-Ruck: only the first frames of B
+  if (tr.before) { const c = clipEnd(a); return [c - tr.dur, c + (tr.post || 0)]; } // e.g. window portal: lives in the end of A // e.g. Wipp-Ruck: only the first frames of B
   if (tr.overlap) return [b.start, clipEnd(a)];
   const cut = clipEnd(a), h = tr.dur / 2; return [cut - h, cut + h];
 }

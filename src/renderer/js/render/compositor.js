@@ -10,6 +10,7 @@ import './effects2.js';
 import './effects3.js';
 import './censor.js';
 import './portal.js';
+import './besonders.js';
 import './effects4.js';
 import { ShapeRenderer } from './shapes.js';
 import { TextRenderer } from './text.js';
@@ -167,7 +168,7 @@ export class Compositor {
   fxCtx(lt) {
     const self = this;
     return {
-      g: this.g, scale: this.scale, w: this.w, h: this.h, lt,
+      g: this.g, scale: this.scale, w: this.w, h: this.h, lt, comp: this,
       temp: () => self.temp(), free: (...r) => self.free(...r),
       blur: (s, d, r) => self.blur(s, d, r),
       runShader: (key, src, s, d, u = {}, tx = {}) => self.pass('fx_' + key, src, s, d, { u_lt: lt, ...u }, tx),
@@ -219,7 +220,7 @@ export class Compositor {
         else {
           const u = { u_lt: lt };
           const tx = {};
-          for (const q of d.params || []) if (q.type !== 'curve' && q.type !== 'file' && q.type !== 'path') u['u_' + q.k] = P[q.k];
+          for (const q of d.params || []) if (q.type !== 'curve' && q.type !== 'file' && q.type !== 'path' && q.type !== 'text') u['u_' + q.k] = P[q.k];
           if (d.special === 'curves') tx.u_curve = this.curveTexture(P);
           if (d.special === 'lut') { const l = this.lutTexture(P.file); if (!l) { this.free(out); continue; } tx.u_lut = l; u.u_lutSize = l.size; }
           this.pass('fx_' + fx.type, buildFxShader(d), cur, out, u, tx);

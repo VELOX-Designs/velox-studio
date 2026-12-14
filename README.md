@@ -39,6 +39,11 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | 🌀 **Übergänge** | **1100+** GPU-Übergänge, die die Clips verschmelzen – Länge frei einstellbar |
 | ⤓ **Wipp-Ruck** | Harter Schnitt mit 1-Frame-Ruck (Bild 2,3 % tiefer + vertikale Schmiere) – als echter Übergang, wandert beim Trimmen mit; mit einem Klick auf alle Schnitte (Logo/Outro auslassbar) |
 | 🪟 **Fenster-Portal** | Scheibe anklicken → VELOX verfolgt sie, der nächste Clip leuchtet perspektivisch IN der Scheibe auf, die Kamera fliegt hinein (Bewegungsunschärfe) und landet exakt auf dem nächsten Clip |
+| 🚀 **Fly-in** | Fahrzeug wird automatisch aus dem ersten Bild des nächsten Clips freigestellt, fliegt mit Tempo-Rampe (3×→1×) und Bewegungsunschärfe über den alten Clip und landet pixelgenau – dann harter Schnitt. Richtung, Dauer, Unschärfe einstellbar |
+| ✈ **Sturzflug in den Drop** | Objekt wird freigestellt, der echte Hintergrund weich aufgefüllt; es kippt mit der Nase nach unten, stürzt immer schneller ab, die Kamera kippt hinterher – weißer Blitz auf den Drop |
+| 💡 **Lichter gehen an** | Warme helle Lichter sind bis zum Moment aus und gehen dann mit kurzem Bloom an; Moment per Marker verschiebbar, Schwelle/Glow/Abklingzeit einstellbar |
+| 🏷 **Namens-Karte** | Standbild in Schwarz-Weiß, Person bleibt farbig mit weißem Rand, riesiger Name in Impact HINTER der Person |
+| ✂ **Sprungschnitt-Block** (Strg+J) | Clip wird zu 2–4 harten Sprüngen auf den nächsten Beat-Markern (je ≥ 0,3 s vorwärts, Clip-Ränder ausgelassen); optional nur auf Blaulicht-an schneiden |
 | ⭐ **Favoriten & Selbst gemacht** | Stern an jedem Effekt/Übergang, Favoriten oben in Bibliothek, Inspector und Rechtsklick-Menü (per Ziehen sortierbar); eigene Presets aus Effekten oder Übergängen speichern |
 | 🎵 **Song mitschieben** | Schneidest du vorne etwas weg, rutscht der Song mit – die Schnitte bleiben auf ihren Beats; der Song endet mit dem Bild (Fade-out) |
 | 🎨 **Effekte & Farbe** | 185 Effekte, Filter/Looks, Farbräder, Kurven, LUTs, 3D-Ebenen mit Kamera, Keyframes & Graph-Editor |
