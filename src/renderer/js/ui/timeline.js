@@ -436,8 +436,22 @@ function onDown(e) {
 const isMain = (trackId) => store.p.tracks.find((t) => t.kind === 'video')?.id === trackId;
 
 function bindDrag() {
-  const mv = (ev) => onDragMove(ev);
-  const up = (ev) => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); onDragEnd(ev); };
+  // auto-scroll: near/over the left or right edge the timeline scrolls along (scrollbar follows), the drag keeps updating
+  let last = null, raf = 0;
+  const EDGE = 40;
+  const tick = () => {
+    raf = 0; if (!tl.drag || !last) return;
+    const { x } = pos(last); const w = canvas.clientWidth;
+    let v = 0; if (x < EDGE) v = -(EDGE - x); else if (x > w - EDGE) v = x - (w - EDGE);
+    if (!v) return;
+    const step = Math.sign(v) * Math.min(60, 2 + Math.abs(v) * 0.35);
+    const nx = Math.max(0, tl.scrollX + step);
+    if (nx === tl.scrollX) return;
+    tl.scrollX = nx; onDragMove(last); layoutRows(); draw();
+    raf = requestAnimationFrame(tick);
+  };
+  const mv = (ev) => { last = ev; onDragMove(ev); if (!raf) raf = requestAnimationFrame(tick); };
+  const up = (ev) => { cancelAnimationFrame(raf); raf = 0; last = null; window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); onDragEnd(ev); };
   window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
 }
 function onDragMove(e) {
@@ -558,6 +572,28 @@ function slideInsert(d, dt, trackShift, r) {
 }
 function restoreIns(d) { if (!d.ins) return; for (const c of store.p.clips) if (d.ins.orig.has(c.id)) c.start = d.ins.orig.get(c.id); d.insert = false; }
 
+// Moving clips onto others on a video track: the others make room (no trimming). Only for a block on one video
+// track (plus its linked audio); anything else keeps the old overwrite behaviour.
+function moveMakeRoom(P, d, ids) {
+  const vids = d.items.map((i) => i.c).filter((c) => c.type !== 'audio');
+  if (!vids.length) return false;
+  const trackId = vids[0].trackId; const tr = P.tracks.find((t) => t.id === trackId);
+  if (!tr || tr.kind !== 'video' || vids.some((c) => c.trackId !== trackId)) return false;
+  const links = new Set(vids.map((c) => c.linkId).filter(Boolean));
+  if (d.items.some((i) => i.c.type === 'audio' && !(i.c.linkId && links.has(i.c.linkId)))) return false;
+  const b0 = Math.min(...vids.map((c) => c.start)), b1 = Math.max(...vids.map(clipEnd)), span = b1 - b0;
+  const others = P.clips.filter((c) => c.trackId === trackId && !ids.has(c.id));
+  if (!others.some((c) => c.start < b1 - 1e-4 && clipEnd(c) > b0 + 1e-4)) return true; // nothing hit, nothing to do
+  const under = others.find((c) => c.start < b0 - 1e-4 && clipEnd(c) > b0 + 1e-4);
+  const t = under ? (b0 - under.start < clipEnd(under) - b0 ? under.start : clipEnd(under)) : b0;
+  const shift = frame(t - b0);
+  for (const it of d.items) it.c.start = frame(it.c.start + shift);
+  const after = others.filter((c) => c.start >= t - 1e-4); const ol = new Set(after.map((c) => c.linkId).filter(Boolean));
+  for (const c of P.clips) if (!ids.has(c.id) && (after.includes(c) || (c.trackId !== trackId && c.linkId && ol.has(c.linkId) && !links.has(c.linkId)))) c.start = frame(c.start + span);
+  // linked audio of the moved block lands on the same audio track as before: clear only real collisions there
+  for (const it of d.items) if (it.c.type === 'audio') clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids);
+  return true;
+}
 function shiftAfter(P, trackId, after, delta, targets, tg) {
   for (const o of P.clips) {
     if (targets.some((x) => x.c.id === o.id)) continue;
@@ -576,7 +612,7 @@ function onDragEnd() {
   if (d.type === 'move' && d.started) {
     // overwrite: clear destination ranges for each moved clip
     const ids = new Set(d.items.map((i) => i.c.id));
-    if (!d.insert) for (const it of d.items) clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids); // slide-insert never overwrites
+    if (!d.insert && !moveMakeRoom(P, d, ids)) for (const it of d.items) clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids); // slide-insert never overwrites
     if (settings.magnet) { const main = P.tracks.find((t) => t.kind === 'video'); if (d.items.some((i) => i.trackId === main.id || i.c.trackId === main.id)) rippleTrack(P, main.id); }
     dropBrokenTransitions(P);
   }
@@ -738,7 +774,9 @@ function onDragOver(e) {
   if ((kind === 'media' || kind === 'text' || kind === 'vfiles' || kind === 'vfolder' || kind === 'files') && r) {
     const dur = window.__dragMedia?.type === 'image' || kind === 'text' ? settings.defaultStillDur : (window.__dragMedia?.duration || 3);
     const sn = snap(Math.max(0, x2t(x)), new Set(), [dur]);
-    tl.dropGhost = { trackId: r.track.id, t: frame(sn.t), dur }; tl.snapLine = sn.line;
+    let gt = frame(sn.t);
+    if (r.track.kind === 'video' && kind !== 'text') { const u = store.p.clips.find((c) => c.trackId === r.track.id && c.start < gt - 1e-4 && clipEnd(c) > gt + 1e-4); if (u) { gt = gt - u.start < clipEnd(u) - gt ? u.start : clipEnd(u); sn.line = gt; } }
+    tl.dropGhost = { trackId: r.track.id, t: gt, dur }; tl.snapLine = sn.line;
   } else tl.dropGhost = null;
   draw();
 }
@@ -753,21 +791,21 @@ async function onDrop(e) {
     let ms;
     if (kind === 'vfolder') { const { importFolder } = await import('./pcbrowser.js'); ms = await importFolder(e.dataTransfer.getData('velox/folder'), { recursive: true }); }
     else ms = await importFiles(JSON.parse(e.dataTransfer.getData('velox/files')));
-    store.edit('Einfügen', (p) => { let tt = t; const out = []; for (const m of ms) { const cs = placeMedia(p, m, tt, trackOpts(r, m)); out.push(...cs); tt += cs[0]?.dur || 0; } store.select(out.map((c) => c.id)); });
+    store.edit('Einfügen', (p) => { const out = dropMedia(p, ms, t, r); dropBrokenTransitions(p); store.select(out.map((c) => c.id)); });
     return;
   }
   if (kind === 'files') {
     const { webUtils } = require('electron'); const files = [...e.dataTransfer.files].map((f) => { try { return webUtils.getPathForFile(f); } catch { return f.path; } }).filter(Boolean);
     const ms = await importFiles(files);
-    store.edit('Einfügen', (p) => { let tt = t; for (const m of ms) { const cs = placeMedia(p, m, tt, trackOpts(r, m)); tt += cs[0]?.dur || 0; } });
+    store.edit('Einfügen', (p) => { dropMedia(p, ms, t, r); dropBrokenTransitions(p); });
     return;
   }
   if (kind === 'media') {
     const ids = JSON.parse(e.dataTransfer.getData('velox/media'));
     store.edit('Einfügen', (p) => {
-      let tt = t; const created = [];
       const rg = window.__dragRange; window.__dragRange = null;
-      for (const id of ids) { const m = store.media(id); if (!m) continue; const cs = placeMedia(p, m, tt, { ...trackOpts(r, m), ...(rg ? { inPoint: rg.in, outPoint: rg.out } : {}) }); created.push(...cs); tt += cs[0]?.dur || 0; }
+      const created = dropMedia(p, ids.map((id) => store.media(id)).filter(Boolean), t, r, () => (rg ? { inPoint: rg.in, outPoint: rg.out } : {}));
+      dropBrokenTransitions(p);
       if (settings.magnet) rippleTrack(p, p.tracks.find((tr) => tr.kind === 'video').id);
       store.select(created.map((c) => c.id));
     });
@@ -806,6 +844,36 @@ async function onDrop(e) {
     if (best) { run('addTransition', { type, a: best.a.id, b: best.b.id, preview: true }); return; }
     toast(L('Übergang auf einen Clip (Anfang/Ende) oder einen Schnitt ziehen', 'Drop a transition on a clip (start/end) or a cut'));
   }
+}
+// Dropping media between/onto clips on a video track: the clips there make room (shift right, linked audio along)
+// instead of being trimmed. Insertion point = nearest edge of the clip under the drop.
+function makeRoom(p, trackId, t, dur) {
+  const tr = p.tracks.find((x) => x.id === trackId); if (!tr || tr.kind !== 'video' || tr.locked) return t;
+  const on = p.clips.filter((c) => c.trackId === trackId);
+  const under = on.find((c) => c.start < t - 1e-4 && clipEnd(c) > t + 1e-4);
+  if (under) t = t - under.start < clipEnd(under) - t ? under.start : clipEnd(under);
+  const after = on.filter((c) => c.start >= t - 1e-4);
+  if (!after.length || after.every((c) => c.start >= t + dur - 1e-4)) return t; // already free
+  const links = new Set(after.map((c) => c.linkId).filter(Boolean));
+  for (const c of p.clips) if (after.includes(c) || (c.trackId !== trackId && c.linkId && links.has(c.linkId))) c.start = frame(c.start + dur);
+  return t;
+}
+function dropMedia(p, ms, t, r, extra = () => ({})) {
+  const out = []; let tt = t;
+  for (const m of ms) {
+    const o = { ...trackOpts(r, m), ...extra(m) };
+    const fps = p.settings.fps; const d = m.type === 'image' ? settings.defaultStillDur : Math.max(1 / fps, (o.outPoint ?? m.duration) - (o.inPoint || 0));
+    if (m.type === 'video' || m.type === 'image') {
+      const vid = (o.videoTrackId && p.tracks.find((x) => x.id === o.videoTrackId && x.kind === 'video')) || p.tracks.find((x) => x.kind === 'video');
+      tt = makeRoom(p, vid.id, tt, d);
+      if (m.type === 'video' && m.hasAudio) { // never cut into a song: use a free audio track if the target one is busy
+        const a = (o.audioTrackId && p.tracks.find((x) => x.id === o.audioTrackId && x.kind === 'audio')) || p.tracks.find((x) => x.kind === 'audio');
+        if (!a || p.clips.some((c) => c.trackId === a.id && c.start < tt + d - 1e-4 && clipEnd(c) > tt + 1e-4)) o.audioTrackId = freeAudioTrack(p, tt, tt + d).id;
+      }
+    }
+    const cs = placeMedia(p, m, tt, o); out.push(...cs); tt += cs[0]?.dur || 0;
+  }
+  return out;
 }
 function trackOpts(r, m) {
   const o = {};
