@@ -36,10 +36,28 @@ const ease = 'float e(float x){ return x<0.5?4.0*x*x*x:1.0-pow(-2.0*x+2.0,3.0)/2
 // CUSTOM – Wipp-Ruck (measured from the user's reference edit): hard cut, only the first frame(s) of clip B sit
 // lower (u_shift of the frame height) and are smeared along the move (u_smear), edge pixels clamped – identical to
 // the old adjust-layer build (wave amp 0.023 + dirblur 90°, 32 taps). Window = AFTER the cut only (tr.after).
-def('wipp', { name: { de: 'Wipp-Ruck', en: 'Wipp jolt' }, cat: 'custom', dir: true, after: true,
+def('wipp', { name: { de: 'Wipp-Ruck', en: 'Wipp jolt' }, cat: 'custom', dir: true, after: true, wipp: 1,
   glsl: `uniform float u_shift; uniform float u_smear;
     vec4 tr(vec2 uv, float p){ vec2 m = dirv(); vec2 s = vec2(u_res.y / u_res.x, 1.0); vec2 off = -m * s * u_shift; vec2 bl = -m * s * u_smear;
       vec4 acc = vec4(0); for (int i = 0; i < 32; i++){ float t = float(i)/31.0 - 0.5; acc += texture(u_b, clamp(clamp(uv + bl*t, 0.0, 1.0) + off, 0.0, 1.0)); } return acc/32.0; }` });
+
+// CUSTOM – Wipp-Ruck V2 (measured 20.12.2026 from the reference edit, 13 cuts): hard cut, the LAST 1/30 s of clip A
+// sits 5.30 % of the height lower, box-smeared over 4.69 % (+2.95 .. +7.64 %), the FIRST 1/30 s of clip B sits 2.26 %
+// lower, smeared over 3.47 % (+0.52 .. +3.99 %); the uncovered strip is the MIRRORED picture. No zoom, no flash.
+// Window = before + post (tr.before, dur = post = 1/30 s), shifted half a frame earlier in activeVisualLayers so the
+// exact frames are hit whether the cut lies on the frame time or a few µs before it. u_side picks A (0) or B (1) by
+// time – the two clips are never mixed. Taps grow with the smear in pixels (≥ 64, smooth at 4K).
+def('wipp2', { name: { de: 'Wipp-Ruck V2', en: 'Wipp jolt V2' }, cat: 'custom', dir: true, wipp: 2, frameShift: 0.5,
+  glsl: `uniform float u_side; uniform float u_oshift; uniform float u_osmear; uniform float u_ishift; uniform float u_ismear; uniform float u_mir;
+    vec2 mir(vec2 t){ t = abs(t); t = mod(t, 2.0); return 1.0 - abs(1.0 - t); }
+    vec4 dip(sampler2D tex, vec2 uv, float sh, float sm){
+      vec2 m = dirv(); vec2 s = vec2(u_res.y / u_res.x, 1.0); vec2 off = -m * s * sh; vec2 bl = -m * s * sm;
+      int n = int(clamp(ceil(sm * u_res.y) + 1.0, 64.0, 256.0)); float fn = float(n - 1);
+      vec4 acc = vec4(0);
+      for (int i = 0; i < 256; i++){ if (i >= n) break; float t = float(i) / fn - 0.5; vec2 q = uv + off + bl * t;
+        acc += texture(tex, u_mir > 0.5 ? mir(q) : clamp(q, 0.0, 1.0)); }
+      return acc / float(n); }
+    vec4 tr(vec2 uv, float p){ float k = u_int; return u_side < 0.5 ? dip(u_a, uv, u_oshift * k, u_osmear * k) : dip(u_b, uv, u_ishift * k, u_ismear * k); }` });
 
 // BASIC
 def('dissolve', { name: { de: 'Überblenden', en: 'Cross Dissolve' }, cat: 'basic', glsl: `vec4 tr(vec2 uv, float p){ return mix(A(uv), Bt(uv), p); }` });

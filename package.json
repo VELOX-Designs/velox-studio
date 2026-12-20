@@ -1,7 +1,7 @@
 {
   "name": "velox-studio",
   "productName": "VELOX Studio",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "VELOX Studio â€“ eigenes Videoschnittprogramm mit GPU-Effekten, 3D, KI und Auto-Edit",
   "main": "src/main/main.js",
   "scripts": {
@@ -39,7 +39,8 @@
       "tools/**/*",
       "package.json",
       "LICENSE",
-      "!**/node_modules/onnxruntime-node/bin/napi-v*/linux/**",
+      "!**/graphify-out/**",
+    "!**/node_modules/onnxruntime-node/bin/napi-v*/linux/**",
       "!**/node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
       "!**/node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
     ],

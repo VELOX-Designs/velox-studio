@@ -113,7 +113,7 @@ class Engine {
   }
   framesReady(t) {
     for (const L of activeVisualLayers(store.p, t)) {
-      const cs = L.kind === 'transition' ? [L.a, L.b] : [L.clip];
+      const cs = L.kind === 'transition' ? [L.side !== 1 ? L.a : null, L.side !== 0 ? L.b : null] : [L.clip]; // Wipp V2 draws one side only
       for (const c of cs) {
         if (!c || c.type !== 'video') continue;
         const v = this.videos.get(c.id);

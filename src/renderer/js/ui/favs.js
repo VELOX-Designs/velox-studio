@@ -46,7 +46,7 @@ export async function saveTrPreset(tr) {
   if (!tr) throw new Error(L('Übergang auswählen', 'Select a transition'));
   const name = await promptBox(L('Name für dein Übergangs-Preset', 'Name for your transition preset'), N(TRANSITIONS[tr.type]?.name) + ' ' + L('(eigen)', '(custom)'));
   if (!name) return null;
-  const p = { id: uid('cp'), kind: 'tr', name, type: tr.type, params: deepClone(tr.params || {}), dur: tr.dur };
+  const p = { id: uid('cp'), kind: 'tr', name, type: tr.type, params: deepClone(tr.params || {}), dur: tr.dur, ...(tr.post != null ? { post: tr.post } : {}) };
   savePresets([...(settings.customPresets || []), p]); toast(L('Gespeichert unter „Selbst gemacht“', 'Saved under "Custom"'), 'ok'); return p;
 }
 export function applyCustom(p, { clipIds, a, b, edge } = {}) {
@@ -56,8 +56,8 @@ export function applyCustom(p, { clipIds, a, b, edge } = {}) {
     return;
   }
   if (edge) { run('setClipTransition', { edge, type: p.type, dur: p.dur, clipIds }); store.edit('Preset', () => { for (const id of clipIds || store.selectedClips().map((c) => c.id)) { const c = store.clip(id); for (const k of edge === 'both' ? ['tIn', 'tOut'] : [edge === 'in' ? 'tIn' : 'tOut']) if (c?.[k]) c[k].params = { ...c[k].params, ...deepClone(p.params) }; } }); return; }
-  run('addTransition', { type: p.type, a, b, dur: TRANSITIONS[p.type]?.after ? undefined : p.dur, preview: true });
-  store.edit(L('Preset: ', 'Preset: ') + p.name, () => { const tr = store.p.transitions.find((t) => t.id === store.selTransition); if (tr) { tr.params = { ...tr.params, ...deepClone(p.params) }; if (TRANSITIONS[p.type]?.after && p.dur) tr.dur = p.dur; } });
+  run('addTransition', { type: p.type, a, b, dur: TRANSITIONS[p.type]?.wipp ? undefined : p.dur, preview: true });
+  store.edit(L('Preset: ', 'Preset: ') + p.name, () => { const tr = store.p.transitions.find((t) => t.id === store.selTransition); if (tr) { tr.params = { ...tr.params, ...deepClone(p.params) }; if (TRANSITIONS[p.type]?.wipp && p.dur) { tr.dur = p.dur; if (TRANSITIONS[p.type].wipp === 2) tr.post = p.post ?? p.dur; } } });
 }
 export function customMenuItems(p) {
   return [{ label: L('Umbenennen', 'Rename'), action: async () => { const n = await promptBox('Name', p.name); if (n) { savePresets((settings.customPresets || []).map((x) => (x.id === p.id ? { ...x, name: n } : x))); } } },

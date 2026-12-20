@@ -207,8 +207,9 @@ registerCommands([
         // fuse the two clips: B slides under A by the transition length
         let ex = p.transitions.find((t) => t.a === x.id && t.b === y.id);
         if (!ex) { ex = { id: uid('tr'), a: x.id, b: y.id, type, dur: 0, overlap: false, params: { intensity: 1, dir: 0 } }; p.transitions.push(ex); }
-        if (TRANSITIONS[type]?.after) { import('./wipp.js'); const W = window.__wipp; if (W) { W.makeWipp(p, x, y); store.selTransition = ex.id; continue; } }
+        if (TRANSITIONS[type]?.wipp) { import('./wipp.js'); const W = window.__wipp; if (W) { (TRANSITIONS[type].wipp === 2 ? W.makeWipp2 : W.makeWipp)(p, x, y); store.selTransition = ex.id; continue; } }
         if (ex.after) { delete ex.after; }
+        if (ex.before) { delete ex.before; delete ex.post; } // leaving Wipp V2
         ex.type = type;
         if (!ex.overlap && Math.abs(clipEnd(x) - y.start) > 1e-3) { const d0 = clipEnd(x) - y.start; for (const o of p.clips) if (o.trackId === y.trackId && o.start >= y.start - 1e-4) o.start += d0; }
         setTransitionOverlap(p, ex, dur || ex.dur || settings.defaultTransitionDur || 1);
@@ -222,9 +223,10 @@ registerCommands([
   { id: 'setClipTransition', name: { de: 'Start-/End-Übergang setzen', en: 'Set intro/outro transition' }, cat: 'fx', args: '{ edge:"in"|"out"|"both", type, dur?, clipIds? }', run: ({ edge = 'in', type = 'dissolve', dur, clipIds } = {}) => {
     if (type && type !== 'none' && !TRANSITIONS[type]) throw new Error('Unbekannter Übergang ' + type);
     const s = clipIds ? clipIds.map((i) => store.clip(i)).filter(Boolean) : needSel();
+    const W = TRANSITIONS[type]?.wipp && window.__wipp; // Wipp as intro/outro: 1/30 s on the frame grid, measured defaults (down)
     store.edit('Clip-Übergang', () => s.filter((c) => c.type !== 'audio').forEach((c) => {
-      const d = Math.min(dur || settings.defaultTransitionDur, c.dur / 2);
-      const v = type === 'none' ? null : { type, dur: d, params: { intensity: 1, dir: 0 } };
+      const d = W ? Math.min(W.wippDur(store.p), c.dur / 2) : Math.min(dur || settings.defaultTransitionDur, c.dur / 2);
+      const v = type === 'none' ? null : { type, dur: d, params: W ? { ...(TRANSITIONS[type].wipp === 2 ? W.WIPP2_DEFAULT : W.WIPP_DEFAULT) } : { intensity: 1, dir: 0 } };
       if (edge === 'in' || edge === 'both') c.tIn = v ? { ...v } : null;
       if (edge === 'out' || edge === 'both') c.tOut = v ? { ...v } : null;
     }));

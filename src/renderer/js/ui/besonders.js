@@ -378,7 +378,7 @@ export async function jumpCutBlock({ clipId, pieces = 3, blueOnly = false, wipp 
     ids = vids.map((v) => v.id);
     p.transitions = p.transitions.filter((t) => !(ids.includes(t.a) && ids.includes(t.b))); // hard cuts inside the block
     if (wipp && window.__wipp) { const prev = p.clips.find((o) => o.trackId === vids[0].trackId && o.id !== vids[0].id && Math.abs(clipEnd(o) - vids[0].start) < 1.5 / p.settings.fps && (o.type === 'video' || o.type === 'image'));
-      if (prev && prev.mediaId !== vids[0].mediaId || prev && Math.abs((prev.in + prev.dur * (prev.speed || 1)) - vids[0].in) > 0.25) window.__wipp.makeWipp(p, prev, vids[0]); } // Wipp only on the scene change
+      if (prev && prev.mediaId !== vids[0].mediaId || prev && Math.abs((prev.in + prev.dur * (prev.speed || 1)) - vids[0].in) > 0.25) window.__wipp.makeWippV(p, prev, vids[0]); } // Wipp only on the scene change
   });
   store.select(ids);
   return { clips: ids, cuts, starts: starts.map((s) => +s.toFixed(3)), gap: +gap.toFixed(3), segment: [sa, sb], blue: blue ? blue.valid : null };

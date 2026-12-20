@@ -117,6 +117,20 @@ function wippParams(tr) {
     numberProp({ label: L('Dauer (Frames)', 'Duration (frames)'), obj: P, key: 'frames', min: 1, max: 12, step: 1, keyframes: false, ltFn: () => 0, onChange: (v) => set('frames', v) }),
     el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => store.edit('Wipp', () => { tr.params = { ...tr.params, shift: 0.023, smear: 0.034, dir: 3 }; tr.dur = Math.max(1, Math.round(store.fps / 30)) / store.fps; }) }, L('Standard (2,3 % / 3,4 % / unten)', 'Default'))));
 }
+function wipp2Params(tr) {
+  const q = tr.params || {}; const D = window.__wipp?.WIPP2_DEFAULT || { outShift: 0.053, outSmear: 0.0469, inShift: 0.0226, inSmear: 0.0347, dir: 3, mirror: true, intensity: 1 };
+  const P = { outShift: (q.outShift ?? D.outShift) * 100, outSmear: (q.outSmear ?? D.outSmear) * 100, inShift: (q.inShift ?? D.inShift) * 100, inSmear: (q.inSmear ?? D.inSmear) * 100, frames: Math.max(1, Math.round(tr.dur * store.fps)) };
+  const set = (k, v) => store.edit('Wipp V2', () => { tr.params ||= {}; if (k === 'frames') { const n = Math.max(1, Math.round(v)); tr.dur = n / store.fps; tr.post = n / store.fps; } else tr.params[k] = v / 100; });
+  const np = (label, key, max) => numberProp({ label, obj: P, key, min: 0, max, step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => set(key, v) });
+  const mir = el('input', { type: 'checkbox', checked: q.mirror !== false }); mir.onchange = () => store.edit('Wipp V2', () => { tr.params ||= {}; tr.params.mirror = mir.checked; });
+  return el('div', {},
+    np(L('A Verschiebung (% Höhe)', 'A shift (% height)'), 'outShift', 20), np(L('A Schmiere (% Höhe)', 'A smear (% height)'), 'outSmear', 20),
+    np(L('B Verschiebung (% Höhe)', 'B shift (% height)'), 'inShift', 20), np(L('B Schmiere (% Höhe)', 'B smear (% height)'), 'inSmear', 20),
+    numberProp({ label: L('Frames pro Seite', 'Frames per side'), obj: P, key: 'frames', min: 1, max: 12, step: 1, keyframes: false, ltFn: () => 0, onChange: (v) => set('frames', v) }),
+    el('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, mir, L('Freien Rand spiegeln (sonst Randpixel strecken)', 'Mirror the free edge (else stretch edge pixels)')),
+    el('div', { class: 'row' }, el('button', { class: 'btn small', onclick: () => store.edit('Wipp V2', () => { tr.params = { ...D }; tr.dur = tr.post = (window.__wipp?.wippDur(store.p) ?? Math.max(1, Math.round(store.fps / 30)) / store.fps); }) }, L('Standard (V2-Messwerte)', 'Default (V2 measured values)'))),
+    el('div', { class: 'muted', style: { fontSize: '11px' } }, L('A = letzte Frames vor dem Schnitt, B = erste Frames danach. Gemessen: A 5,3 % / 4,69 %, B 2,26 % / 3,47 %, je 1/30 s.', 'A = last frames before the cut, B = first frames after it.')));
+}
 function transitionPanel() {
   const tr = store.p.transitions.find((t) => t.id === store.selTransition); if (!tr) return el('div');
   const d = TRANSITIONS[tr.type];
@@ -128,16 +142,17 @@ function transitionPanel() {
       el('button', { class: 'btn small', onclick: () => { toggleFav('tr', tr.type); bus.emit('selection'); } }, isFav('tr', tr.type) ? '★ ' + L('Favorit', 'Favourite') : '☆ ' + L('Zu Favoriten', 'Add to favourites')),
       el('button', { class: 'btn small', onclick: () => saveTrPreset(tr).catch((e) => toast(e.message, 'err')) }, '🛠 ' + L('Als eigenes Preset', 'Save as custom'))),
     favList('tr').length ? el('div', { class: 'chips' }, ...favList('tr').map((id) => el('span', { class: 'chip' + (tr.type === id ? ' on' : ''), onclick: () => (TRANSITIONS[id] ? run('addTransition', { type: id, a: tr.a, b: tr.b, preview: true }) : run('applyCustomPreset', { id, a: tr.a, b: tr.b })) }, '★ ' + (TRANSITIONS[id] ? N(TRANSITIONS[id].name) : customById(id).name)))) : null,
-    d?.after ? wippParams(tr) : null,
+    d?.wipp === 1 ? wippParams(tr) : null,
+    d?.wipp === 2 ? wipp2Params(tr) : null,
     tr.type === 'portal' ? portalParams(tr) : null,
     window.__besTr?.(tr) || null,
-    d?.after || d?.custom ? null : (() => { const a = store.clip(tr.a), b = store.clip(tr.b); const mx = Math.max(0.1, Math.min(a.dur, b.dur) - 1 / store.fps);
+    d?.wipp || d?.custom ? null : (() => { const a = store.clip(tr.a), b = store.clip(tr.b); const mx = Math.max(0.1, Math.min(a.dur, b.dur) - 1 / store.fps);
       return el('div', {}, numberProp({ label: L('Länge (s)', 'Length (s)'), obj: durObj, key: 'v', min: 2 / store.fps, max: Math.min(30, mx), step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { if (tr.overlap) setTransitionOverlap(store.p, tr, v); else tr.dur = Math.min(v, a.dur, b.dur); } }),
         el('div', { class: 'chips' }, ...[0.25, 0.5, 1, 2, 3, 5, 10].map((v) => el('span', { class: 'chip' + (Math.abs(tr.dur - v) < 0.01 ? ' on' : '') + (v > mx ? ' dis' : ''), onclick: () => run('setTransitionDur', { id: tr.id, dur: v }) }, v + ' s'))),
         el('div', { class: 'muted', style: { fontSize: '11px' } }, L(`Max. ${mx.toFixed(2)} s (kürzester der beiden Clips). Ränder des Übergangs in der Timeline ziehen ändert die Länge ebenfalls.`, `Max ${mx.toFixed(2)} s. Dragging the transition edges in the timeline also changes the length.`))); })(),
-    d?.after || d?.custom ? null : numberProp({ label: L('Intensität', 'Intensity'), obj: intObj, key: 'v', min: 0, max: 2, step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { tr.params ||= {}; tr.params.intensity = v; } }),
+    d?.wipp === 1 || d?.custom ? null : numberProp({ label: L('Intensität', 'Intensity'), obj: intObj, key: 'v', min: 0, max: 2, step: 0.01, keyframes: false, ltFn: () => 0, onChange: (v) => { tr.params ||= {}; tr.params.intensity = v; } }),
     d?.dir && !d?.custom ? selectProp({ label: L('Richtung', 'Direction'), value: tr.params?.dir ?? 0, options: DIRS[settings.lang] || DIRS.de, onChange: (v) => store.edit('Richtung', () => { tr.params ||= {}; tr.params.dir = v; }) }) : null,
-    el('div', { class: 'row' }, d?.custom ? null : el('button', { class: 'btn small', onclick: () => (d?.after ? run('wippAllDialog') : run('transitionsAll', { type: tr.type, dur: tr.dur })) }, L('Auf alle Schnitte anwenden', 'Apply to all cuts')),
+    el('div', { class: 'row' }, d?.custom ? null : el('button', { class: 'btn small', onclick: () => (d?.wipp ? run('wippAllDialog') : run('transitionsAll', { type: tr.type, dur: tr.dur })) }, L('Auf alle Schnitte anwenden', 'Apply to all cuts')),
       el('button', { class: 'btn small danger', onclick: () => run('delete') }, L('Löschen', 'Delete'))),
   ]));
 }
@@ -191,8 +206,8 @@ function edgeTr(c) {
       cur && TRANSITIONS[cur.type]?.dir ? selectProp({ label: L('Richtung', 'Direction'), value: cur.params?.dir ?? 0, options: DIRS[settings.lang] || DIRS.de, onChange: (v) => set((t) => { t.params ||= {}; t.params.dir = v; }) }) : null);
   };
   return [row('in', L('Start (Eingang)', 'Intro (in)')), row('out', L('Ende (Ausgang)', 'Outro (out)')),
-    favList('tr').length ? el('div', { class: 'chips' }, ...favList('tr').map((id) => el('span', { class: 'chip', title: L('Favorit als Start- und End-Übergang', 'Favourite as intro and outro'), onclick: () => (TRANSITIONS[id] ? run('setClipTransition', { edge: TRANSITIONS[id].after ? 'in' : 'both', type: id, clipIds: [c.id] }) : run('applyCustomPreset', { id, edge: 'both', clipIds: [c.id] })) }, '★ ' + (TRANSITIONS[id] ? N(TRANSITIONS[id].name) : customById(id).name)))) : null,
-    el('div', { class: 'chips' }, el('span', { class: 'chip', title: L('Wipp-Ruck als Start-Übergang', 'Wipp as intro'), onclick: () => run('setClipTransition', { edge: 'in', type: 'wipp', dur: 1 / 30, clipIds: [c.id] }) }, '⤓ Wipp'), ...[['dipblack', L('Schwarz', 'Black')], ['dissolve', 'Fade'], ['zoomin', 'Zoom'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip'], ['shape_in_circle', L('Kreis', 'Circle')]].map(([id, nm]) =>
+    favList('tr').length ? el('div', { class: 'chips' }, ...favList('tr').map((id) => el('span', { class: 'chip', title: L('Favorit als Start- und End-Übergang', 'Favourite as intro and outro'), onclick: () => (TRANSITIONS[id] ? run('setClipTransition', { edge: TRANSITIONS[id].wipp ? 'in' : 'both', type: id, clipIds: [c.id] }) : run('applyCustomPreset', { id, edge: 'both', clipIds: [c.id] })) }, '★ ' + (TRANSITIONS[id] ? N(TRANSITIONS[id].name) : customById(id).name)))) : null,
+    el('div', { class: 'chips' }, el('span', { class: 'chip', title: L('Wipp-Ruck als Start-Übergang', 'Wipp as intro'), onclick: () => run('setClipTransition', { edge: 'in', type: window.__wipp?.wippType() || 'wipp2', dur: 1 / 30, clipIds: [c.id] }) }, window.__wipp?.wippVersion() === 1 ? '⤓ Wipp' : '⤓ Wipp V2'), ...[['dipblack', L('Schwarz', 'Black')], ['dissolve', 'Fade'], ['zoomin', 'Zoom'], ['glitch', 'Glitch'], ['flash', 'Flash'], ['whippan', 'Whip'], ['shape_in_circle', L('Kreis', 'Circle')]].map(([id, nm]) =>
       el('span', { class: 'chip', onclick: () => run('setClipTransition', { edge: 'both', type: id, clipIds: [c.id] }) }, nm + ' ⇄')))];
 }
 

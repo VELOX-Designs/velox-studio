@@ -36,6 +36,7 @@ const DEFAULTS = {
   defaultTransitionDur: 0.5,
   previewTransitions: true,
   songFollow: true,
+  wippVersion: 2, // Wipp-Ruck for new cuts: 1 = wipp (first frames of B), 2 = wipp2 (A dips 5.3 %, B 2.26 %, mirrored)
   showWaveforms: true,
   showFilmstrip: true,
   recent: [],

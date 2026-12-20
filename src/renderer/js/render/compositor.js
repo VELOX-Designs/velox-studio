@@ -30,6 +30,13 @@ export function cameraAt(P, t) {
   return o;
 }
 
+// uniforms every transition pass gets (Wipp V1: u_shift/u_smear, Wipp V2: A/B values, mirror, side)
+export function trUniforms(tr, p, side = 0) {
+  const q = tr.params || {};
+  return { u_p: p, u_int: q.intensity ?? 1, u_dir: q.dir ?? 0, u_shift: q.shift ?? 0.023, u_smear: q.smear ?? 0.034,
+    u_oshift: q.outShift ?? 0.053, u_osmear: q.outSmear ?? 0.0469, u_ishift: q.inShift ?? 0.0226, u_ismear: q.inSmear ?? 0.0347,
+    u_mir: q.mirror === false ? 0 : 1, u_side: side };
+}
 // ------------------------------------------------------------------ scene description
 export function activeVisualLayers(p, t) {
   const layers = [];
@@ -42,9 +49,13 @@ export function activeVisualLayers(p, t) {
     for (const x of p.transitions) {
       const a = clips.find((c) => c.id === x.a); if (!a) continue;
       const b = clips.find((c) => c.id === x.b); if (!b) continue;
-      const [w0, w1] = trWindow(x, a, b);
+      let [w0, w1] = trWindow(x, a, b);
+      const xd = TRANSITIONS[x.type]; const fps = p.settings?.fps || 30;
+      if (xd?.frameShift) { const sh = xd.frameShift / fps; w0 -= sh; w1 -= sh; } // Wipp V2: frame-exact window (see transitions.js)
       if (t >= w0 && t < w1) {
-        layers.push({ kind: 'transition', tr: x, track: tr, a, b, ltA: t - a.start, ltB: t - b.start, p: (t - w0) / Math.max(1e-6, w1 - w0) });
+        const L = { kind: 'transition', tr: x, track: tr, a, b, ltA: t - a.start, ltB: t - b.start, p: (t - w0) / Math.max(1e-6, w1 - w0) };
+        if (xd?.wipp === 2) L.side = t < clipEnd(a) - 0.5 / fps ? 0 : 1; // A or B by time, never mixed
+        layers.push(L);
         handled = true; break;
       }
     }
@@ -59,7 +70,7 @@ export function activeVisualLayers(p, t) {
 export function neededClips(p, t, depth = 0) {
   const out = [];
   for (const L of activeVisualLayers(p, t)) {
-    if (L.kind === 'transition') out.push({ clip: L.a, lt: L.ltA }, { clip: L.b, lt: L.ltB });
+    if (L.kind === 'transition') { if (L.side !== 1) out.push({ clip: L.a, lt: L.ltA }); if (L.side !== 0) out.push({ clip: L.b, lt: L.ltB }); }
     else out.push({ clip: L.clip, lt: L.lt });
   }
   const res = [];
@@ -297,12 +308,14 @@ export class Compositor {
     const run = (tr, p, inMode) => {
       const d = TRANSITIONS[tr.type]; if (!d) return layer;
       const empty = this.emptyLayer(); const out = this.temp();
-      this.pass('tr_' + d.id, buildTrShader(d), null, out, { u_p: p, u_int: tr.params?.intensity ?? 1, u_dir: tr.params?.dir ?? 0, u_shift: tr.params?.shift ?? 0.023, u_smear: tr.params?.smear ?? 0.034 }, inMode ? { u_a: empty, u_b: layer } : { u_a: layer, u_b: empty });
+      this.pass('tr_' + d.id, buildTrShader(d), null, out, trUniforms(tr, p, inMode ? 1 : 0), inMode ? { u_a: empty, u_b: layer } : { u_a: layer, u_b: empty });
       this.free(empty, layer); return out;
     };
     const ti = clip.tIn, to = clip.tOut;
-    if (ti?.type && ti.dur > 0 && lt < ti.dur) layer = run(ti, Math.max(0, lt / ti.dur), true);
-    if (to?.type && to.dur > 0 && lt > clip.dur - to.dur) layer = run(to, Math.min(1, (lt - (clip.dur - to.dur)) / to.dur), false);
+    // Wipp V2 as intro/outro: only its B part (first frames) / A part (last frames), frame-exact with half a frame of slack
+    const hf = (tr) => (TRANSITIONS[tr.type]?.wipp === 2 ? 0.5 / (this.fps || 30) : 0);
+    if (ti?.type && ti.dur > 0 && lt < ti.dur - hf(ti)) layer = run(ti, Math.max(0, lt / ti.dur), true);
+    if (to?.type && to.dur > 0 && (hf(to) ? lt >= clip.dur - to.dur - hf(to) : lt > clip.dur - to.dur)) layer = run(to, Math.min(1, Math.max(0, (lt - (clip.dur - to.dur)) / to.dur)), false);
     return layer;
   }
   composite(accum, layer, mode = 'normal', op = 1) {
@@ -315,6 +328,7 @@ export class Compositor {
   // returns the render target holding the final frame (caller must free) or draws to screen
   renderFrame(P, t, provider, { toScreen = true, view = null, nested = false } = {}) {
     if (!nested) { this.time = t; this.scale = this.w / P.settings.width; this.g.releaseAll(); }
+    this.fps = P.settings?.fps || this.fps || 30;
     let acc = this.temp();
     this.pass('bg', FS_BG, null, acc, { u_c: hexToRgb(P.settings.bg || '#000') });
     const layers = activeVisualLayers(P, t);
@@ -334,11 +348,11 @@ export class Compositor {
         } else if (L.kind === 'transition') {
           const dc = TRANSITIONS[L.tr.type];
           if (dc?.render) { const out = dc.render(this, L, provider, P); if (out) { acc = this.composite(acc, out, L.b.blend || 'normal'); continue; } }
-          const la = this.drawClipLayer(L.a, L.ltA, provider, P) || this.emptyLayer();
-          const lb = this.drawClipLayer(L.b, L.ltB, provider, P) || this.emptyLayer();
+          const la = (L.side !== 1 && this.drawClipLayer(L.a, L.ltA, provider, P)) || this.emptyLayer();
+          const lb = (L.side !== 0 && this.drawClipLayer(L.b, L.ltB, provider, P)) || this.emptyLayer();
           const d = TRANSITIONS[L.tr.type] || TRANSITIONS.dissolve;
           const out = this.temp();
-          this.pass('tr_' + d.id, buildTrShader(d), null, out, { u_p: L.p, u_int: L.tr.params?.intensity ?? 1, u_dir: L.tr.params?.dir ?? 0, u_shift: L.tr.params?.shift ?? 0.023, u_smear: L.tr.params?.smear ?? 0.034 }, { u_a: la, u_b: lb });
+          this.pass('tr_' + d.id, buildTrShader(d), null, out, trUniforms(L.tr, L.p, L.side ?? 0), { u_a: la, u_b: lb });
           this.free(la, lb);
           acc = this.composite(acc, out, L.b.blend || 'normal');
         }

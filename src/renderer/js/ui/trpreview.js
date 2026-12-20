@@ -49,7 +49,7 @@ export function hoverPreview(type) {
   const t0 = store.time;
   store.begin('Übergang-Vorschau');
   let tr = pair.tr;
-  if (TRANSITIONS[type]?.after && window.__wipp) tr = window.__wipp.makeWipp(store.p, store.clip(pair.a.id), store.clip(pair.b.id));
+  if (TRANSITIONS[type]?.wipp && window.__wipp) tr = (TRANSITIONS[type].wipp === 2 ? window.__wipp.makeWipp2 : window.__wipp.makeWipp)(store.p, store.clip(pair.a.id), store.clip(pair.b.id));
   else if (tr) tr.type = type;
   else {
     tr = { id: uid('tr'), a: pair.a.id, b: pair.b.id, type, dur: 0, overlap: false, params: { intensity: 1, dir: 0 } };
