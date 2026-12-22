@@ -78,7 +78,7 @@ export async function planRemix(c, target) {
 
 export async function remixSong({ clipId, target } = {}) {
   const c = songClip(clipId); if (!c) throw new Error(L('Keinen Song in der Timeline gefunden', 'No song on the timeline'));
-  target = target || videoLength(c.start); if (!(target > 1)) throw new Error(L('Zielänge fehlt – erst Videoclips in die Timeline legen', 'No target length – add video clips first'));
+  target = target || videoLength(c.start); if (!(target > 1)) throw new Error(L('Ziellänge fehlt – erst Videoclips in die Timeline legen', 'No target length – add video clips first'));
   const pm = progressModal(L('Analysiere den Song…', 'Analysing the song…'));
   let plan; try { plan = await planRemix(c, target); } finally { pm.close(); }
   const fps = store.fps; const fr = (t) => Math.round(t * fps) / fps;

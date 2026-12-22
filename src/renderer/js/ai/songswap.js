@@ -94,9 +94,11 @@ export function applySwap(p, plan, { volume = null } = {}) {
   const keyScale = (c, f) => { if (Math.abs(f - 1) > 1e-6) mapKeys(c, (k) => scaleKeys(k, f)); };
   const strike = (t) => { const s = t + zero; let b = null; for (const e of N.ev) if (e.s >= 0.2 && Math.abs(e.t - s) < 0.2 && (!b || Math.abs(e.t - s) < Math.abs(b.t - s))) b = e; return b ? b.t - zero : t; };
   const moved = new Set(), wasOn = (t) => E.S.strikes.some((e) => e.s >= 0.2 && Math.abs(e.t - t) < 0.025), place = (t) => (wasOn(t) ? strike(M(t)) : M(t));
-  const lights = (c, s0, s1) => { for (const fx of c.effects || []) if (fx.type === 'lightson' && typeof fx.params?.on === 'number') { const t = s0 + fx.params.on; fx.params.on = Math.max(0, +(place(t) - s1).toFixed(4)); } };
+  // "lights switch on": a moment that sat on a kick takes the next real kick inside its shot, and its marker goes with it
+  const glued = new Map(), inShot = (t, a, b) => { const x = M(t); if (!wasOn(t)) return x; let r = null; for (const e of N.ev) { const q = e.t - zero; if (e.s >= 0.2 && q > a + 0.04 && q < b - 0.04 && Math.abs(q - x) < 0.35 && (r == null || Math.abs(q - x) < Math.abs(r - x))) r = q; } return r ?? x; };
+  const lights = (c, s0, s1, d) => { for (const fx of c.effects || []) if (fx.type === 'lightson' && typeof fx.params?.on === 'number') { const on = fx.params.on, t = on < 0.03 ? s1 + on : Math.round(clamp(inShot(s0 + on, s1, s1 + d), s1, s1 + d) * fps) / fps; fx.params.on = Math.max(0, +(t - s1).toFixed(4)); if (fx.data?.markerId) glued.set(fx.data.markerId, t); } };
   cs.forEach((c, i) => {
-    const o = old[i], d = Math.max(f1, stop[i] - start[i]), di = ins[i] - o.in, others = linkGroup(p, c).filter((x) => x !== c); lights(c, o.start, start[i]);
+    const o = old[i], d = Math.max(f1, stop[i] - start[i]), di = ins[i] - o.in, others = linkGroup(p, c).filter((x) => x !== c); lights(c, o.start, start[i], d);
     for (const x of others) { moved.add(x.id); const ds = x.start - o.start, de = clipEnd(x) - o.end; x.start = Math.max(0, start[i] + ds); x.dur = Math.max(f1, start[i] + d + de - x.start); x.in = Math.max(0, x.in + di); const m = p.media.find((q) => q.id === x.mediaId); x.dur = Math.min(x.dur, Math.max(f1, maxDurFor(x, m))); }
     moved.add(c.id); keyScale(c, d / o.dur); c.start = start[i]; c.dur = d; c.in = Math.max(0, ins[i]);
     if (R[i].made) { const k = clamp(o.dur / d, 0.55, 1.8); if (c.ramp) c.ramp.forEach((q) => { q.v *= k; }); else c.speed = (c.speed || 1) * k; for (const x of others) if (!x.ramp) x.speed = (x.speed || 1) * k; } else if (slow.has(i)) for (const x of [c, ...others]) if (!x.ramp) x.speed = (x.speed || 1) * slow.get(i);
@@ -106,9 +108,9 @@ export function applySwap(p, plan, { volume = null } = {}) {
   // everything on the other tracks: short layers stay glued to their cut, long ones stretch along
   const gone = new Set(E.olds.map((c) => c.id));
   for (const c of p.clips) {
-    if (moved.has(c.id) || gone.has(c.id)) continue; const s = c.start, e = clipEnd(c), a = near(s), b = near(e), snd = c.type === 'audio' && !(c.linkId && p.clips.some((x) => x !== c && x.linkId === c.linkId && x.type !== 'audio')); lights(c, s, M(s));
+    if (moved.has(c.id) || gone.has(c.id)) continue; const s = c.start, e = clipEnd(c), a = near(s), b = near(e), snd = c.type === 'audio' && !(c.linkId && p.clips.some((x) => x !== c && x.linkId === c.linkId && x.type !== 'audio'));
     let ns, ne; if (a >= 0 && b >= 0 && !snd) { ns = start[a]; ne = start[b]; } else if (c.dur <= 1.05 || snd) { const i = a >= 0 ? a : b >= 0 ? b : old.findIndex((o, q) => q && o.start > s - 0.02 && o.start < e + 0.02); ns = i >= 0 ? start[i] + (s - old[i].start) : M(s); ne = ns + c.dur; if (snd && e >= endOld - 0.05) ne = endNew + (e - endOld); } else { ns = M(s); ne = M(e); }
-    ns = Math.round(ns * fps * 100) / fps / 100; let d = Math.max(f1, ne - ns); const m = p.media.find((q) => q.id === c.mediaId); if (!snd) keyScale(c, d / c.dur); d = Math.min(d, Math.max(f1, maxDurFor(c, m))); c.start = ns; c.dur = d; c.fadeIn = Math.min(c.fadeIn || 0, d * 0.9); c.fadeOut = Math.min(c.fadeOut || 0, d * 0.9);
+    ns = Math.round(ns * fps * 100) / fps / 100; let d = Math.max(f1, ne - ns); lights(c, s, ns, d); const m = p.media.find((q) => q.id === c.mediaId); if (!snd) keyScale(c, d / c.dur); d = Math.min(d, Math.max(f1, maxDurFor(c, m))); c.start = ns; c.dur = d; c.fadeIn = Math.min(c.fadeIn || 0, d * 0.9); c.fadeOut = Math.min(c.fadeOut || 0, d * 0.9);
   }
   // the song
   const o = E.olds[0], z = E.olds[E.olds.length - 1], s0 = o ? Math.max(0, M(o.start)) : 0, s1 = !z || clipEnd(z) >= endOld - 0.05 ? endNew : M(clipEnd(z)), from = Math.max(0, zero + s0), track = o?.trackId || p.tracks.find((t) => t.kind === 'audio')?.id; if (!track) throw new Error(L('Keine Audiospur da', 'No audio track'));
@@ -116,7 +118,7 @@ export function applySwap(p, plan, { volume = null } = {}) {
   p.clips = p.clips.filter((c) => !gone.has(c.id)); const nc = newClip({ trackId: track, type: 'audio', mediaId: plan.media.id, name: plan.media.name, start: s0, in: from, dur: Math.min(s1 - s0, plan.media.duration - from), volume: volume ?? (o ? volOf(o) : 1), fadeIn: o?.fadeIn || 0, fadeOut: z?.fadeOut || 0 }); if (o) { nc.audio = deepClone(o.audio); nc.effects = deepClone(o.effects || []); } p.clips.push(nc);
   if (nc.dur < s1 - s0 - 0.1) notes.push({ song: true, short: s1 - s0 - nc.dur });
   // markers, in/out, transitions
-  const hadBeats = p.markers.some((m) => m.beat); p.markers = p.markers.filter((m) => !m.beat && !m.section); for (const m of p.markers) { const i = near(m.t); m.t = Math.max(0, i >= 0 ? start[i] : Math.round(place(m.t) * fps) / fps); }
+  const hadBeats = p.markers.some((m) => m.beat); p.markers = p.markers.filter((m) => !m.beat && !m.section); for (const m of p.markers) { const i = near(m.t); m.t = glued.has(m.id) ? glued.get(m.id) : Math.max(0, i >= 0 ? start[i] : Math.round(place(m.t) * fps) / fps); }
   if (hadBeats && N.grid) { const B = N.grid.B, k0 = Math.round((X.D - N.grid.P0) / B); for (let k = Math.ceil((zero - N.grid.P0) / B); N.grid.P0 + k * B - zero <= endNew; k++) { const t = Math.round((N.grid.P0 + k * B - zero) * fps) / fps; if (t >= 0) p.markers.push({ id: uid('mk'), t, name: '', color: (((k - k0) % 4) + 4) % 4 === 0 ? '#ff4d6d' : '#1ec8d4', beat: true }); } }
   if (p.inPoint != null) p.inPoint = Math.max(0, M(p.inPoint)); if (p.outPoint != null) p.outPoint = Math.max(0, M(p.outPoint));
   for (const t of p.transitions) { const a = live(t.a), b = live(t.b); if (!a || !b || t.overlap) continue; t.dur = Math.min(t.dur, Math.max(f1, a.dur * (t.before ? 0.95 : 1)), Math.max(f1, b.dur * (t.before ? 9 : 1))); if (t.post) t.post = Math.min(t.post, b.dur * 0.9); }
