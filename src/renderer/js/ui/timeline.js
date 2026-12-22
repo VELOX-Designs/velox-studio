@@ -2,7 +2,7 @@
 // keyframe markers, waveforms, filmstrips, drag & drop from libraries and Explorer.
 import { favList as __favList, customById as __customById } from './favs.js';
 import { renderCache } from '../playback/rendercache.js';
-import { trWindow, setTransitionOverlap } from '../core/project.js';
+import { trWindow, setTransitionOverlap, audioSpot, sourceTime, avgSpeed, closeGap } from '../core/project.js';
 import { store, clipEnd, clearRange, splitAt, splitClipAt, trimClipStart, trimClipEnd, removeClip, rippleTrack, maxDurFor, sourceLength, dropBrokenTransitions, newTrack, speedAt } from '../core/project.js';
 import { bus, el, $, clamp, tc, throttleRaf, uid } from '../core/util.js';
 import { settings, setSetting } from '../core/settings.js';
@@ -11,7 +11,7 @@ import { engine } from '../playback/engine.js';
 import { L, N } from '../core/i18n.js';
 import { run, keyOf } from '../core/commands.js';
 import { isKf } from '../core/keyframes.js';
-import { contextMenu, toast } from './dialogs.js';
+import { contextMenu, toast, promptBox } from './dialogs.js';
 import { EFFECTS, defaultParams } from '../render/effects.js';
 import { TRANSITIONS } from '../render/transitions.js';
 
@@ -101,6 +101,10 @@ function clipAt(x, y) {
   }
   return { clip: c, row: r, part };
 }
+// hard-cut transitions (Wipp …) are only a few pixels wide: they get a small box in the middle of the track, so the
+// clip edges above and below it can still be grabbed for trimming
+const smallTr = (w0, w1) => (w1 - w0) * tl.zoom < 24;
+const smallBox = (r) => { const h = r.h - 5, bh = Math.min(h, Math.max(16, h * 0.42)); return { y: r.y + 2 + (h - bh) / 2, h: bh }; };
 function transitionAt(x, y) {
   const r = rowAt(y); if (!r || r.track.kind !== 'video') return null;
   const t = x2t(x);
@@ -109,7 +113,8 @@ function transitionAt(x, y) {
     const b = store.clip(tr.b); if (!b) continue;
     const cut = clipEnd(a); const [w0, w1] = trWindow(tr, a, b);
     const minW = 14 / tl.zoom;
-    if (t >= w0 - minW / 2 && t <= w1 + minW / 2 && true) {
+    if (t >= w0 - minW / 2 && t <= w1 + minW / 2) {
+      if (smallTr(w0, w1)) { const b2 = smallBox(r); if (y < b2.y - 1 || y > b2.y + b2.h + 1) continue; return { tr, part: 'body', cut, w0, w1 }; }
       const xl = t2x(w0), xr = t2x(w1);
       return { tr, part: x - xl < 7 ? 'left' : xr - x < 7 ? 'right' : 'body', cut, w0, w1 };
     }
@@ -121,7 +126,7 @@ function transitionAt(x, y) {
 function snapPoints(exclude = new Set()) {
   const pts = [store.time, 0];
   for (const c of store.p.clips) if (!exclude.has(c.id)) pts.push(c.start, clipEnd(c));
-  for (const m of store.p.markers) pts.push(m.t);
+  for (const m of store.p.markers) if (!m.feedback && !exclude.has(m.id)) pts.push(m.t);
   for (const tr of store.p.transitions) { const a = store.clip(tr.a), b = store.clip(tr.b); if (a && b && !exclude.has(a.id)) { const [w0, w1] = trWindow(tr, a, b); pts.push(w0, w1); } }
   if (store.p.inPoint != null) pts.push(store.p.inPoint);
   if (store.p.outPoint != null) pts.push(store.p.outPoint);
@@ -179,7 +184,8 @@ function drawNow() {
     const bb = store.clip(tr.b); if (!bb) continue;
     const [w0, w1] = trWindow(tr, a, bb);
     const x0 = t2x(w0), x1 = t2x(w1);
-    const y0 = r.y + 2, h = r.h - 5;
+    const sb = smallTr(w0, w1) ? smallBox(r) : null;
+    const y0 = sb ? sb.y : r.y + 2, h = sb ? sb.h : r.h - 5;
     const sel = store.selTransition === tr.id, hov = tl.hoverTr === tr.id;
     const w = Math.max(14, x1 - x0), xs = x1 - x0 < 14 ? (x0 + x1) / 2 - 7 : x0;
     roundRect(g, xs, y0, w, h, 4);
@@ -247,12 +253,19 @@ function drawRuler(g) {
   if (P.outPoint != null) { const x = t2x(P.outPoint); g.fillStyle = '#1ec8d4'; g.fillRect(x - 2, 0, 2, RULER); g.fillText('OUT', x - 26, 17); }
   const bpx = beatSpacingPx(P);
   for (const m of P.markers) if (m.beat && (bpx >= 7 || (bpx >= 3 && m.color === '#ff4d6d'))) { const x = t2x(m.t); g.fillStyle = m.color || '#1ec8d4'; g.fillRect(Math.round(x) - 1, RULER - 11, 2, 9); }
+  tl.flags = []; const notes = P.markers.filter((m) => m.feedback).map((m) => t2x(m.t)).sort((a, b) => a - b); // clickable places of the markers
   for (const m of P.markers) {
     if (m.beat) continue;
-    if (m.section) { const x = t2x(m.t); g.font = 'bold 10px Bahnschrift, Arial'; const w = g.measureText(m.name).width + 8; g.fillStyle = m.color; g.fillRect(x, 2, w, 13); g.fillStyle = '#111'; g.fillText(m.name, x + 4, 4); g.fillStyle = m.color; g.fillRect(x, 2, 2, RULER - 2); g.font = '10.5px Consolas, monospace'; continue; }
+    if (m.feedback) { // spoken remark: flag with its text, as wide as there is room before the next one
+      const x = t2x(m.t); if (x < -300 || x > W + 5) continue; g.fillStyle = m.color || '#ff5fa2'; g.globalAlpha = m.done ? 0.35 : 1; g.fillRect(x - 1, 16, 2, RULER - 16); let w = 9;
+      if (!m.done) { g.font = '10.5px Bahnschrift, Arial'; const room = Math.min(210, (notes.find((v) => v > x + 0.5) ?? 1e9) - x - 4); let s = m.wait ? '…' : m.name || '?'; while (s.length > 2 && g.measureText(s).width + 9 > room) s = s.slice(0, s.length - 2).trimEnd() + '…'; if (room > 20) w = Math.min(room, g.measureText(s).width + 9); g.fillRect(x - 1, 16, w, 12); if (room > 20) { g.fillStyle = '#260612'; g.fillText(s, x + 4, 17); } g.font = '10.5px Consolas, monospace'; }
+      else { g.beginPath(); g.moveTo(x, 16); g.lineTo(x + 9, 20); g.lineTo(x, 24); g.closePath(); g.fill(); }
+      g.globalAlpha = 1; tl.flags.push({ id: m.id, x0: x - 3, x1: x + Math.max(w, 9), y0: 15, y1: RULER }); continue;
+    }
+    if (m.section) { const x = t2x(m.t); g.font = 'bold 10px Bahnschrift, Arial'; const w = g.measureText(m.name).width + 8; tl.flags.push({ id: m.id, x0: x, x1: x + w, y0: 1, y1: 16 }); g.fillStyle = m.color; g.fillRect(x, 2, w, 13); g.fillStyle = '#111'; g.fillText(m.name, x + 4, 4); g.fillStyle = m.color; g.fillRect(x, 2, 2, RULER - 2); g.font = '10.5px Consolas, monospace'; continue; }
     const x = t2x(m.t); g.fillStyle = m.color || '#ffb547';
     g.beginPath(); g.moveTo(x - 5, 18); g.lineTo(x + 5, 18); g.lineTo(x + 5, 25); g.lineTo(x, 29); g.lineTo(x - 5, 25); g.closePath(); g.fill();
-    if (m.name) { g.fillStyle = '#ffd9a0'; g.fillText(m.name, x + 7, 18); }
+    if (m.name) { g.fillStyle = '#ffd9a0'; g.fillText(m.name, x + 7, 18); } tl.flags.push({ id: m.id, x0: x - 6, x1: x + 6, y0: 16, y1: RULER });
   }
 }
 
@@ -261,7 +274,7 @@ function drawClip(g, c, r) {
   const y = r.y + 2, h = r.h - 5, w = Math.max(2, x1 - x0);
   const sel = store.selection.has(c.id);
   const col = c.color || COLORS[c.type] || '#555';
-  const disabled = c.disabled || c.muted;
+  const disabled = c.off || (c.type === 'audio' && c.muted);
   g.save();
   roundRect(g, x0, y, w, h, 5); g.clip();
   g.fillStyle = shade(col, disabled ? -0.55 : -0.25); g.fillRect(x0, y, w, h);
@@ -274,7 +287,7 @@ function drawClip(g, c, r) {
       const start = Math.max(x0, 0), end = Math.min(x1, W);
       for (let x = x0 + Math.floor((start - x0) / tw) * tw; x < end; x += tw) {
         const lt = (x - x0) / tl.zoom;
-        const src = m.type === 'image' ? 0 : clamp(Math.floor(((c.reverse ? c.in + sourceLength(c) - lt * (c.speed || 1) : c.in + lt * (c.speed || 1)) / Math.max(0.01, m.duration)) * n), 0, n - 1);
+        const src = m.type === 'image' ? 0 : clamp(Math.floor((sourceTime(c, lt) / Math.max(0.01, m.duration)) * n), 0, n - 1);
         g.globalAlpha = disabled ? 0.3 : 0.85;
         g.drawImage(im, src * 96, 0, 96, 54, x, y + 14, tw, h - 14);
       }
@@ -291,8 +304,7 @@ function drawClip(g, c, r) {
       const a = Math.max(x0, 0), b = Math.min(x1, W);
       for (let x = a; x < b; x += 2) {
         const lt = (x - x0) / tl.zoom;
-        const st = c.reverse ? c.in + sourceLength(c) - lt * (c.speed || 1) : c.in + lt * (c.speed || 1);
-        const i = Math.floor(st * 100);
+        const i = Math.max(0, Math.floor(sourceTime(c, lt) * 100));
         let v = 0; for (let k = 0; k < 3; k++) v = Math.max(v, pk[i + k] || 0);
         v = Math.min(1, v * vol);
         g.fillRect(x, mid - v * amp, 1.5, v * amp * 2);
@@ -326,7 +338,7 @@ function drawClip(g, c, r) {
   // keyframes of selected clip
   if (sel) {
     const times = new Set();
-    for (const v of Object.values(c.transform)) if (isKf(v)) v.kf.forEach((k) => times.add(k.t));
+    for (const o of [c.transform, c.cam]) for (const v of Object.values(o || {})) if (isKf(v)) v.kf.forEach((k) => times.add(k.t));
     for (const f of c.effects) for (const v of Object.values(f.params)) if (isKf(v)) v.kf.forEach((k) => times.add(k.t));
     if (isKf(c.volume)) c.volume.kf.forEach((k) => times.add(k.t));
     g.fillStyle = '#ffb547';
@@ -354,6 +366,26 @@ function shade(hex, k) {
 // ------------------------------------------------------------------ interaction
 function pos(e) { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
+// markers in the ruler: click = go there, drag = move, right click = rename/delete
+const markerAt = (x, y) => { const f = (tl.flags || []).filter((q) => x >= q.x0 && x <= q.x1 && y >= q.y0 && y <= q.y1).pop(); return f ? store.p.markers.find((m) => m.id === f.id) || null : null; };
+function dragMarker(e, mk) {
+  const x0 = pos(e).x, t0 = mk.t, id = mk.id; let moved = false; engine.seek(t0); if (mk.feedback) store.select(store.clip(mk.clipId) ? [mk.clipId] : []);
+  const mv = (ev) => {
+    const x = pos(ev).x; if (!moved) { if (Math.abs(x - x0) < 4) return; moved = true; store.begin(L('Marker verschieben', 'Move marker')); }
+    const m = store.p.markers.find((q) => q.id === id); if (!m) return; const s = snap(Math.max(0, t0 + (x - x0) / tl.zoom), new Set([id])); m.t = Math.max(0, frame(s.t)); tl.snapLine = s.line; if (m.feedback) m.clipId = null; engine.seek(m.t); store.touch();
+  };
+  window.addEventListener('mousemove', mv); window.addEventListener('mouseup', () => { window.removeEventListener('mousemove', mv); tl.snapLine = null; if (moved) store.end(); draw(); }, { once: true });
+}
+function markerMenu(e, mk) {
+  const set = (label, fn) => store.edit(label, (p) => { const m = p.markers.find((q) => q.id === mk.id); if (m) fn(m, p); });
+  contextMenu(e.clientX, e.clientY, [
+    { label: L('Text ändern…', 'Change text…'), action: async () => { const v = await promptBox(L('Marker', 'Marker'), mk.name || ''); if (v != null) set('Marker', (m) => { m.name = v.trim(); delete m.wait; }); } },
+    mk.feedback ? { label: mk.done ? L('Wieder offen', 'Open again') : L('Erledigt', 'Done'), action: () => set(L('Feedback erledigt', 'Feedback done'), (m) => { if (m.done) delete m.done; else m.done = true; }) } : null,
+    mk.feedback ? { label: L('Feedback-Liste', 'Feedback list'), key: keyOf('openFeedback'), action: () => run('openFeedback') } : null, '-',
+    { label: L('Marker löschen', 'Delete marker'), action: () => set(L('Marker löschen', 'Delete marker'), (m, p) => { p.markers = p.markers.filter((q) => q.id !== mk.id); }) },
+  ].filter(Boolean));
+}
+
 function onHover(e) {
   if (tl.drag) return;
   const { x, y } = pos(e);
@@ -362,7 +394,8 @@ function onHover(e) {
   tl.hover = { x, y, clip: hit?.clip };
   const ht = th?.tr.id || null; if (ht !== tl.hoverTr) { tl.hoverTr = ht; draw(); }
   let cur = 'default';
-  if (y < RULER) cur = 'col-resize';
+  const mk = y < RULER ? markerAt(x, y) : null; const tip = mk?.name || ''; if (canvas.title !== tip) canvas.title = tip;
+  if (y < RULER) cur = mk ? 'pointer' : 'col-resize';
   else if (tl.tool === 'razor') cur = 'crosshair';
   else if (th) cur = th.part === 'body' ? 'pointer' : 'ew-resize';
   else if (hit?.clip) cur = hit.part === 'left' || hit.part === 'right' ? 'ew-resize' : hit.part.startsWith('fade') ? 'col-resize' : 'grab';
@@ -376,7 +409,7 @@ function onDown(e) {
   if (e.button !== 0) return;
   const { x, y } = pos(e);
   if (y < RULER) { // scrub
-    engine.pause();
+    engine.pause(); const mk = !e.shiftKey && markerAt(x, y); if (mk) { dragMarker(e, mk); return; }
     const scrub = (ev) => { const p = pos(ev); let t = Math.max(0, x2t(p.x)); if (settings.snapping && ev.shiftKey) t = snap(t, new Set()).t; engine.seek(frame(t)); engine.scrubAudio(store.time); };
     scrub(e);
     window.addEventListener('mousemove', scrub);
@@ -388,7 +421,7 @@ function onDown(e) {
     store.selTransition = th.tr.id; store.selection.clear(); bus.emit('selection');
     if (th.part !== 'body') {
       store.begin('Übergang Dauer');
-      tl.drag = { type: 'trdur', tr: th.tr, cut: th.cut, side: th.part };
+      tl.drag = { type: 'trdur', tr: th.tr, cut: th.cut, side: th.part, x0: x };
       bindDrag();
     }
     return;
@@ -422,7 +455,7 @@ function onDown(e) {
   if (hit.part === 'left' || hit.part === 'right') {
     store.begin('Trimmen');
     const targets = [c, ...(tl.linkedSel && !e.altKey ? store.linked(c) : [])].map((cc) => ({ c: cc, orig: JSON.parse(JSON.stringify(cc)) }));
-    tl.drag = { type: 'trim', side: hit.part, clip: c, t0: t, targets, ripple: e.ctrlKey || (settings.magnet && isMain(c.trackId)) };
+    tl.drag = { type: 'trim', side: hit.part, clip: c, t0: t, x0: x, targets, trs: JSON.stringify(store.p.transitions), ripple: e.ctrlKey || (settings.magnet && isMain(c.trackId)) };
   } else if (hit.part === 'fadeIn' || hit.part === 'fadeOut') {
     store.begin('Fade');
     tl.drag = { type: hit.part, clip: c };
@@ -502,8 +535,13 @@ function onDragMove(e) {
     store.touch(); draw(); return;
   }
   if (d.type === 'trim') {
-    let t = x2t(x);
-    const sn = snap(t, new Set(d.targets.map((x) => x.c.id))); t = frame(sn.t); tl.snapLine = sn.line;
+    if (!d.started && Math.abs(x - d.x0) < 3) return;
+    d.started = true;
+    const own = (d.targets.find((g) => g.c === d.clip) || d.targets[0]).orig;
+    let t = (d.side === 'right' ? own.start + own.dur : own.start) + x2t(x) - d.t0; // the edge moves with the mouse, it does not jump to it
+    const skip = new Set(d.targets.map((x) => x.c.id)); // with the magnet the clips behind follow the edge live → never snap onto them
+    if (d.ripple) for (const o of P.clips) if (d.targets.some((g) => o.trackId === g.c.trackId && (o._origStart ?? o.start) >= g.orig.start + g.orig.dur - 1e-4)) { skip.add(o.id); if (o.linkId) for (const l of P.clips) if (l.linkId === o.linkId) skip.add(l.id); }
+    const sn = snap(t, skip); t = frame(sn.t); tl.snapLine = sn.line;
     for (const tg of d.targets) {
       Object.assign(tg.c, JSON.parse(JSON.stringify(tg.orig)));
       const c = tg.c, m = c.mediaId ? store.media(c.mediaId) : null;
@@ -516,13 +554,14 @@ function onDragMove(e) {
         if (d.ripple) shiftAfter(P, c.trackId, tg.orig.start + tg.orig.dur, delta, d.targets, tg);
       } else {
         let delta = t - c.start; // positive = shorten
-        if (!c.reverse && m && m.type !== 'image' && !c.freeze) delta = Math.max(delta, -c.in / (c.ramp ? 1 : c.speed));
+        if (m && m.type !== 'image' && !c.freeze) delta = Math.max(delta, -(c.reverse ? Math.max(0, (m.duration || 0) - c.in - sourceLength(c)) : c.in) / Math.max(1e-6, avgSpeed(c))); // never past the media
         if (!d.ripple) { const prev = P.clips.filter((o) => o.trackId === c.trackId && o.id !== c.id && clipEnd(o) <= tg.orig.start + 1e-4 && !d.targets.some((x) => x.c.id === o.id)).sort((a, b) => clipEnd(b) - clipEnd(a))[0]; if (prev) delta = Math.max(delta, prev.start + prev.dur - c.start); else delta = Math.max(delta, -c.start); }
         delta = Math.min(delta, c.dur - 1 / store.fps);
         trimClipStart(P, c, delta);
         if (d.ripple) { const s = c.start; c.start = tg.orig.start; shiftAfter(P, c.trackId, tg.orig.start + tg.orig.dur, -(s - tg.orig.start), d.targets, tg); }
       }
     }
+    P.transitions = JSON.parse(d.trs); dropBrokenTransitions(P); // trimming drops them before the neighbours have moved up → judge the final state
     store.touch(); draw(); return;
   }
   if (d.type === 'fadeIn' || d.type === 'fadeOut') {
@@ -533,6 +572,8 @@ function onDragMove(e) {
     store.touch(); draw(); return;
   }
   if (d.type === 'trdur') {
+    if (!d.started && Math.abs(x - d.x0) < 4) return; // a click with a little wobble must not change the length
+    d.started = true;
     const t = x2t(x); const a = store.clip(d.tr.a), b = store.clip(d.tr.b);
     if (d.tr.overlap) {
       const want = d.side === 'left' ? clipEnd(a) - t : t - b.start;
@@ -558,9 +599,9 @@ function slideInsert(d, dt, trackShift, r) {
   const block = mainItems.map((i) => i.c).sort((a, b) => O.get(a.id) - O.get(b.id));
   const b0 = O.get(block[0].id), span = Math.max(...block.map((c) => O.get(c.id) + c.dur)) - b0;
   const rest = P.clips.filter((c) => c.trackId === main.id && !moved.has(c.id)).sort((a, b) => O.get(a.id) - O.get(b.id));
-  const center = b0 + dt + span / 2;
-  let t = 0, k = 0; for (const c of rest) { if (t + c.dur / 2 < center) { k++; t += c.dur; } else break; }
-  const place = new Map(); t = 0;
+  // a neighbour changes sides only when the leading edge of the dragged block passes its middle (a click with a wobble never does)
+  const k = rest.filter((c) => { const st = O.get(c.id), mid = st + c.dur / 2; return st < b0 ? mid <= b0 + dt + 1e-4 : mid < b0 + span + dt - 1e-4; }).length;
+  let t = 0; const place = new Map();
   rest.slice(0, k).forEach((c) => { place.set(c.id, t); t += c.dur; });
   const insAt = t; for (const c of block) place.set(c.id, insAt + (O.get(c.id) - b0)); t += span;
   rest.slice(k).forEach((c) => { place.set(c.id, t); t += c.dur; });
@@ -591,8 +632,8 @@ function moveMakeRoom(P, d, ids) {
   for (const it of d.items) it.c.start = frame(it.c.start + shift);
   const after = others.filter((c) => c.start >= t - 1e-4); const ol = new Set(after.map((c) => c.linkId).filter(Boolean));
   for (const c of P.clips) if (!ids.has(c.id) && (after.includes(c) || (c.trackId !== trackId && c.linkId && ol.has(c.linkId) && !links.has(c.linkId)))) c.start = frame(c.start + span);
-  // linked audio of the moved block lands on the same audio track as before: clear only real collisions there
-  for (const it of d.items) if (it.c.type === 'audio') clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids);
+  // linked audio of the moved block stays on its audio track; if other sound is in the way it goes to a free one
+  for (const it of d.items) if (it.c.type === 'audio') it.c.trackId = audioSpot(P, it.c.trackId, it.c.start, clipEnd(it.c), ids);
   return true;
 }
 function shiftAfter(P, trackId, after, delta, targets, tg) {
@@ -613,7 +654,7 @@ function onDragEnd() {
   if (d.type === 'move' && d.started) {
     // overwrite: clear destination ranges for each moved clip
     const ids = new Set(d.items.map((i) => i.c.id));
-    if (!d.insert && !moveMakeRoom(P, d, ids)) for (const it of d.items) clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids); // slide-insert never overwrites
+    if (!d.insert && !moveMakeRoom(P, d, ids)) for (const it of d.items) { if (it.c.type === 'audio') it.c.trackId = audioSpot(P, it.c.trackId, it.c.start, clipEnd(it.c), ids); else clearRange(P, it.c.trackId, it.c.start, clipEnd(it.c), ids); } // slide-insert never overwrites
     if (settings.magnet) { const main = P.tracks.find((t) => t.kind === 'video'); if (d.items.some((i) => i.trackId === main.id || i.c.trackId === main.id)) rippleTrack(P, main.id); }
     dropBrokenTransitions(P);
   }
@@ -653,13 +694,13 @@ function onDbl(e) {
 
 function onContext(e) {
   e.preventDefault();
-  const { x, y } = pos(e);
+  const { x, y } = pos(e); const mk = y < RULER ? markerAt(x, y) : null; if (mk) { markerMenu(e, mk); return; }
   const th = transitionAt(x, y);
   if (th) {
     store.selTransition = th.tr.id; bus.emit('selection');
     contextMenu(e.clientX, e.clientY, [
       { label: L('Übergang löschen', 'Delete transition'), action: () => store.edit('Übergang löschen', (p) => { p.transitions = p.transitions.filter((t) => t.id !== th.tr.id); }) },
-      { label: L('Typ ändern', 'Change type'), sub: Object.values(TRANSITIONS).slice(0, 40).map((d) => ({ label: N(d.name), action: () => store.edit('Übergang', () => { th.tr.type = d.id; }) })) },
+      { label: L('Typ ändern', 'Change type'), sub: Object.values(TRANSITIONS).slice(0, 40).map((d) => ({ label: N(d.name), check: d.id === th.tr.type, action: () => run('addTransition', { type: d.id, a: th.tr.a, b: th.tr.b, preview: true }).catch(() => {}) })) },
     ]);
     return;
   }
@@ -704,8 +745,9 @@ export function clipMenu(c, t) {
     { label: L('Rückwärts', 'Reverse'), check: !!c.reverse, action: () => run('reverse') },
     { label: L('Standbild einfügen', 'Freeze frame'), key: keyOf('freezeFrame'), action: () => run('freezeFrame') },
     { label: L('Audio trennen', 'Detach audio'), action: () => run('unlink') },
+    ...(c.type === 'audio' && !c.linkId ? [{ label: '🎵 ' + L('Song tauschen…', 'Swap the song…'), key: keyOf('openSongSwap'), action: () => run('openSongSwap') }] : []),
     { label: c.linkId ? L('Verknüpfung lösen', 'Unlink') : L('Verknüpfen', 'Link'), action: () => run(c.linkId ? 'unlink' : 'link') },
-    { label: c.muted ? L('Aktivieren', 'Enable') : L('Deaktivieren', 'Disable'), key: keyOf('toggleClipEnabled'), action: () => run('toggleClipEnabled') },
+    { label: c.off || (c.type === 'audio' && c.muted) ? L('Aktivieren', 'Enable') : L('Deaktivieren', 'Disable'), key: keyOf('toggleClipEnabled'), action: () => run('toggleClipEnabled') },
     '-',
     { label: L('Übergang hinzufügen', 'Add transition'), key: keyOf('addTransition'), action: () => run('addTransition') },
     { label: '⤓ ' + L('Wipp-Ruck an diesen Schnitt', 'Wipp at this cut') + (window.__wipp?.wippVersion() === 1 ? '' : ' (V2)'), key: keyOf('wippHere'), action: () => run('wippHere') },
@@ -741,17 +783,7 @@ function velocityMenu() {
     .map(([id, n]) => ({ label: n, action: () => run('velocityPreset', { preset: id }) }));
 }
 
-export function closeGapAt(track, t) {
-  if (!track) return;
-  store.edit('Lücke schließen', (p) => {
-    const cs = p.clips.filter((c) => c.trackId === track.id).sort((a, b) => a.start - b.start);
-    const prevEnd = cs.filter((c) => clipEnd(c) <= t + 1e-4).reduce((m, c) => Math.max(m, clipEnd(c)), 0);
-    const next = cs.find((c) => c.start >= t - 1e-4); if (!next) return;
-    const gap = next.start - prevEnd; if (gap <= 0) return;
-    for (const c of p.clips) if (c.start >= next.start - 1e-4) c.start -= gap;
-    dropBrokenTransitions(p);
-  });
-}
+export function closeGapAt(track, t) { if (track) store.edit('Lücke schließen', (p) => { closeGap(p, track.id, t); }); }
 
 // ------------------------------------------------------------------ drag & drop
 function dragPayload(e) {
@@ -763,6 +795,7 @@ function dragPayload(e) {
   if (types.includes('velox/preset')) return 'preset';
   if (types.includes('velox/files')) return 'vfiles';
   if (types.includes('velox/folder')) return 'vfolder';
+  if (types.includes('velox/sfx')) return 'sfx';
   if (types.includes('Files')) return 'files';
   return null;
 }
@@ -772,11 +805,11 @@ function onDragOver(e) {
   e.dataTransfer.dropEffect = 'copy';
   const { x, y } = pos(e);
   const r = rowAt(y);
-  if ((kind === 'media' || kind === 'text' || kind === 'vfiles' || kind === 'vfolder' || kind === 'files') && r) {
+  if ((kind === 'media' || kind === 'text' || kind === 'vfiles' || kind === 'vfolder' || kind === 'files' || kind === 'sfx') && r) {
     const dur = window.__dragMedia?.type === 'image' || kind === 'text' ? settings.defaultStillDur : (window.__dragMedia?.duration || 3);
     const sn = snap(Math.max(0, x2t(x)), new Set(), [dur]);
     let gt = frame(sn.t);
-    if (r.track.kind === 'video' && kind !== 'text') { const u = store.p.clips.find((c) => c.trackId === r.track.id && c.start < gt - 1e-4 && clipEnd(c) > gt + 1e-4); if (u) { gt = gt - u.start < clipEnd(u) - gt ? u.start : clipEnd(u); sn.line = gt; } }
+    if (r.track.kind === 'video' && kind !== 'text' && kind !== 'sfx') { const u = store.p.clips.find((c) => c.trackId === r.track.id && c.start < gt - 1e-4 && clipEnd(c) > gt + 1e-4); if (u) { gt = gt - u.start < clipEnd(u) - gt ? u.start : clipEnd(u); sn.line = gt; } }
     tl.dropGhost = { trackId: r.track.id, t: gt, dur }; tl.snapLine = sn.line;
   } else tl.dropGhost = null;
   draw();
@@ -788,8 +821,9 @@ async function onDrop(e) {
   const ghost = tl.dropGhost; tl.dropGhost = null; tl.snapLine = null;
   const r = rowAt(y);
   const t = ghost ? ghost.t : frame(Math.max(0, x2t(x)));
-  if (kind === 'vfiles' || kind === 'vfolder') {
+  if (kind === 'vfiles' || kind === 'vfolder' || kind === 'sfx') {
     let ms;
+    if (kind === 'sfx') ms = await importFiles([e.dataTransfer.getData('velox/sfx')]); else
     if (kind === 'vfolder') { const { importFolder } = await import('./pcbrowser.js'); ms = await importFolder(e.dataTransfer.getData('velox/folder'), { recursive: true }); }
     else ms = await importFiles(JSON.parse(e.dataTransfer.getData('velox/files')));
     store.edit('Einfügen', (p) => { const out = dropMedia(p, ms, t, r); dropBrokenTransitions(p); store.select(out.map((c) => c.id)); });
@@ -805,7 +839,7 @@ async function onDrop(e) {
     const ids = JSON.parse(e.dataTransfer.getData('velox/media'));
     store.edit('Einfügen', (p) => {
       const rg = window.__dragRange; window.__dragRange = null;
-      const created = dropMedia(p, ids.map((id) => store.media(id)).filter(Boolean), t, r, () => (rg ? { inPoint: rg.in, outPoint: rg.out } : {}));
+      const created = dropMedia(p, ids.map((id) => store.media(id)).filter(Boolean), t, r, (m, i) => { const q = Array.isArray(rg) ? rg[i] : rg; return q ? { inPoint: q.in, outPoint: q.out } : {}; });
       dropBrokenTransitions(p);
       if (settings.magnet) rippleTrack(p, p.tracks.find((tr) => tr.kind === 'video').id);
       store.select(created.map((c) => c.id));
@@ -861,8 +895,8 @@ function makeRoom(p, trackId, t, dur) {
 }
 function dropMedia(p, ms, t, r, extra = () => ({})) {
   const out = []; let tt = t;
-  for (const m of ms) {
-    const o = { ...trackOpts(r, m), ...extra(m) };
+  for (const [i, m] of ms.entries()) {
+    const o = { ...trackOpts(r, m), ...extra(m, i) };
     const fps = p.settings.fps; const d = m.type === 'image' ? settings.defaultStillDur : Math.max(1 / fps, (o.outPoint ?? m.duration) - (o.inPoint || 0));
     if (m.type === 'video' || m.type === 'image') {
       const vid = (o.videoTrackId && p.tracks.find((x) => x.id === o.videoTrackId && x.kind === 'video')) || p.tracks.find((x) => x.kind === 'video');
@@ -891,6 +925,8 @@ function followPlayhead() {
   if (x > W - 40) { tl.scrollX += W * 0.7; layoutRows(); }
   else if (x < 0) { tl.scrollX = Math.max(0, store.time * tl.zoom - 40); layoutRows(); }
 }
+// bring a time into view (jump from a list)
+export function showTime(t) { const x = t2x(t); if (x < 60 || x > W - 80) { tl.scrollX = Math.max(0, t * tl.zoom - W * 0.4); layoutRows(); draw(); } }
 export function zoomBy(f) { const t = store.time; const x = t2x(t); tl.zoom = clamp(tl.zoom * f, 1, 6000); tl.scrollX = Math.max(0, t * tl.zoom - x); layoutRows(); draw(); }
 export function syncZoomSlider() { if (tl._zoomSlider) tl._zoomSlider.value = Math.round((Math.log(tl.zoom) / Math.log(6000)) * 100); }
 export function zoomFit() { const d = Math.max(5, store.duration()); tl.zoom = clamp((W - 40) / d, 2, 2000); tl.scrollX = 0; layoutRows(); draw(); }
@@ -912,7 +948,7 @@ export function renderHeaders() {
       el('button', { class: 'icon-btn tb', title: L('Spur-Optionen', 'Track options'), onclick: (e) => trackMenu(e, t) }, '⋯'),
     );
     const grip = el('div', { class: 'trk-grip', title: L('Ziehen: Spurhöhe', 'Drag: track height') });
-    grip.addEventListener('mousedown', (e) => { e.preventDefault(); const y0 = e.clientY, h0 = t.height || 58; const mv = (ev) => { t.height = clamp(h0 + (ev.clientY - y0), 26, 220); layoutRows(); draw(); renderHeaders(); }; const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); store.edit('Spurhöhe', () => {}); }; window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up); });
+    grip.addEventListener('mousedown', (e) => { e.preventDefault(); store.begin('Spurhöhe'); const y0 = e.clientY, h0 = t.height || 58; const mv = (ev) => { t.height = clamp(h0 + (ev.clientY - y0), 26, 220); layoutRows(); draw(); renderHeaders(); }; const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); store.end(); }; window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up); });
     head.appendChild(grip);
     host.appendChild(head);
   }
@@ -939,7 +975,7 @@ function buildToolbar() {
   const zoomSlider = el('input', { type: 'range', min: 0, max: 100, value: zoomVal(), style: { width: '140px' }, title: L('Timeline zoomen (Clips breiter ziehen) – auch Strg+Mausrad oder Mausrad über dem Zeitlineal', 'Zoom timeline – also Ctrl+wheel or wheel over the ruler'),
     oninput: (e) => { const t = store.time, x = t2x(t); tl.zoom = Math.max(1, Math.pow(6000, e.target.value / 100)); tl.scrollX = Math.max(0, t * tl.zoom - x); layoutRows(); draw(); } });
   const hSlider = el('input', { type: 'range', min: 30, max: 160, value: store.p.tracks[0]?.height || 58, style: { width: '70px' }, title: L('Spurhöhe', 'Track height'),
-    oninput: (e) => { for (const t of store.p.tracks) t.height = +e.target.value * (t.kind === 'audio' ? 0.85 : 1); layoutRows(); draw(); renderHeaders(); }, onchange: () => store.edit('Spurhöhe', () => {}) });
+    oninput: (e) => { if (!store._pending) store.begin('Spurhöhe'); for (const t of store.p.tracks) t.height = +e.target.value * (t.kind === 'audio' ? 0.85 : 1); layoutRows(); draw(); renderHeaders(); }, onchange: () => store.end() });
   bar.append(
     b('↶', L('Rückgängig', 'Undo'), 'undo'), b('↷', L('Wiederholen', 'Redo'), 'redo'),
     el('div', { class: 'sep' }),
@@ -995,7 +1031,7 @@ export function speedPopover(anchor) {
     let pending = null;
     sl.oninput = () => { const v = +toS(+sl.value).toFixed(2); lab.textContent = v + 'x'; clearTimeout(pending); pending = setTimeout(() => run('setSpeed', { speed: v }).catch(() => {}), 120); };
     const dur = el('div', { class: 'muted' }, L('Dauer: ', 'Duration: ') + c.dur.toFixed(2) + ' s');
-    bus.on('changed', () => { const cc = store.clip(c.id); if (cc) dur.textContent = L('Dauer: ', 'Duration: ') + cc.dur.toFixed(2) + ' s'; });
+    const off = bus.on('changed', () => { if (!pop.isConnected) { off(); return; } const cc = store.clip(c.id); if (cc) dur.textContent = L('Dauer: ', 'Duration: ') + cc.dur.toFixed(2) + ' s'; });
     pop.append(el('div', { class: 'row' }, el('b', {}, '⏩ ' + L('Tempo', 'Speed')), el('span', { class: 'spacer' }), lab),
       el('div', { class: 'row' }, el('span', { class: 'muted' }, '0.1x'), sl, el('span', { class: 'muted' }, '10x')),
       el('div', { class: 'chips' }, ...[0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5, 10].map((v) => el('span', { class: 'chip' + (Math.abs(cur - v) < 0.001 ? ' on' : ''), onclick: () => { run('setSpeed', { speed: v }); sl.value = fromS(v); lab.textContent = v + 'x'; } }, v + 'x'))),

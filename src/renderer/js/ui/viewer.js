@@ -20,7 +20,7 @@ function watchContext(cv) {
     setTimeout(() => {
       const fresh = document.createElement('canvas'); fresh.id = 'preview-canvas';
       cv.replaceWith(fresh); canvas = fresh;
-      try { compositor = new Compositor(fresh, { preserve: true }); engine.compositor = compositor; watchContext(fresh); layout(); engine.needsRender = true;
+      try { compositor = new Compositor(fresh, { preserve: true }); engine.compositor = compositor; watchContext(fresh); renderCache.resetGpu(fresh); layout(); engine.needsRender = true;
         import('./dialogs.js').then((d) => d.toast(L('Grafikkarte wurde kurz zurückgesetzt – Vorschau wiederhergestellt', 'GPU was reset – preview restored'), 'ok')); }
       catch (err) { console.error(err); }
     }, 300);

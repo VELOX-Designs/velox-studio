@@ -1,21 +1,22 @@
 // Left panel: media pool with folders, sound library, text presets, effects, transitions,
 // presets/looks, templates, store, AI hub.
-import { store, clipEnd } from '../core/project.js';
+import { store, clipEnd, dropBrokenTransitions } from '../core/project.js';
 import { bus, el, $, $$, uid, shortTime, fileUrl, fmtBytes } from '../core/util.js';
 import { L, N } from '../core/i18n.js';
 import { settings, paths, setSetting, userPresets, deletePreset } from '../core/settings.js';
-import { importFiles, thumbs, placeMedia, appendToMain, createProxy, ALL_EXT, AUDIO_EXT, freeAudioTrack } from '../core/media.js';
+import { importFiles, thumbs, peaks, placeMedia, appendToMain, createProxy, ensureMediaCaches, ALL_EXT, AUDIO_EXT, IMAGE_EXT, freeAudioTrack } from '../core/media.js';
 import { EFFECTS, EFFECT_CATS } from '../render/effects.js';
 import { TRANSITIONS, TRANSITION_CATS } from '../render/transitions.js';
 import { BUILTIN_PRESETS, PROJECT_TEMPLATES } from './presets.js';
 import { renderEffectPreview, renderTransitionPreview, renderPresetPreview, animateOnHover } from './previews.js';
 import { run, commands } from '../core/commands.js';
 import { contextMenu, toast, promptBox, confirmBox, modal } from './dialogs.js';
-import { run as ff } from '../core/ffmpeg.js';
+import { run as ff, probe } from '../core/ffmpeg.js';
 import { engine } from '../playback/engine.js';
 import { STORE_PACKS, installPack, installedPacks } from '../core/store.js';
 import { pcTab, importFolder } from './pcbrowser.js';
 import { graphicsTab } from './gfxui.js';
+import { shotsTab } from './shotpool.js';
 import { SFX2, SFX_CATS } from './sfx.js';
 const { ipcRenderer, webUtils } = require('electron');
 export const filePath = (f) => { try { return webUtils.getPathForFile(f); } catch { return f.path || ''; } };
@@ -29,13 +30,14 @@ const selMedia = new Set();
 
 import { templatesTab as tplTab } from '../templates/templates.js';
 const TABS = [
-  ['media', { de: 'Medien', en: 'Media' }, '🎞'], ['templates', { de: 'Vorlagen', en: 'Templates' }, '▦'], ['pc', { de: 'PC', en: 'PC' }, '💻'], ['audio', { de: 'Audio', en: 'Audio' }, '🎵'], ['text', { de: 'Text', en: 'Text' }, 'T'],
+  ['media', { de: 'Medien', en: 'Media' }, '🎞'], ['shots', { de: 'Shots', en: 'Shots' }, '🎬'], ['templates', { de: 'Vorlagen', en: 'Templates' }, '▦'], ['pc', { de: 'PC', en: 'PC' }, '💻'], ['audio', { de: 'Audio', en: 'Audio' }, '🎵'], ['text', { de: 'Text', en: 'Text' }, 'T'],
   ['graphics', { de: 'Grafik', en: 'Graphics' }, '⬟'], ['effects', { de: 'Effekte', en: 'Effects' }, '✦'], ['transitions', { de: 'Übergänge', en: 'Transit.' }, '⧉'], ['presets', { de: 'Filter', en: 'Filters' }, '🎨'],
   ['ai', { de: 'KI', en: 'AI' }, '🧠'], ['store', { de: 'Store', en: 'Store' }, '🛒'],
 ];
 
 export function initLibrary() {
-  bus.on('changed', (l) => { if (tab === 'media' && l !== 'live') renderBody(); });
+  bus.on('changed', (l) => { if ((tab === 'media' || tab === 'shots') && l !== 'live') renderBody(); });
+  bus.on('shots', () => { if (tab === 'shots') renderBody(); });
   bus.on('thumbs', () => { if (tab === 'media') renderBody(); });
   bus.on('lang', render);
   bus.on('presets', () => { if (tab === 'presets') renderBody(); });
@@ -68,7 +70,7 @@ export function render() {
 }
 function renderBody() {
   const body = $('#left-body'); body.innerHTML = '';
-  ({ graphics: graphicsTab, pc: pcTab, media: mediaTab, audio: audioTab, text: textTab, effects: effectsTab, transitions: transitionsTab, presets: presetsTab, templates: templatesTab, store: storeTab, ai: aiTab })[tab](body);
+  ({ graphics: graphicsTab, pc: pcTab, media: mediaTab, shots: shotsTab, audio: audioTab, text: textTab, effects: effectsTab, transitions: transitionsTab, presets: presetsTab, templates: templatesTab, store: storeTab, ai: aiTab })[tab](body);
 }
 
 // ------------------------------------------------------------------ media pool
@@ -140,22 +142,29 @@ function mediaItem(m) {
   });
   item.addEventListener('contextmenu', (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, [
     { label: L('Im Quell-Monitor öffnen', 'Open in source monitor'), action: () => import('./seqbar.js').then((x) => x.openSourceMonitor(m)) },
+    ...(m.type === 'video' ? [{ label: '🎬 ' + L('Saubere Shots zeigen (Clip-Putzer)', 'Show the clean shots'), action: () => run('openShots', { mediaId: m.id }) }] : []),
     { label: L('Am Playhead einfügen', 'Insert at playhead'), action: () => store.edit('Einfügen', (p) => placeMedia(p, m, store.time, {})) },
     { label: L('An Timeline anhängen', 'Append to timeline'), action: () => store.edit('Anhängen', (p) => appendToMain(p, [m])) },
-    { label: L('Proxy erstellen', 'Create proxy'), disabled: m.type !== 'video', action: () => createProxy(m) },
+    { label: L('Proxy erstellen', 'Create proxy'), disabled: m.type !== 'video', action: () => createProxy(m, { again: true }) },
     { label: L('Proxy entfernen', 'Remove proxy'), disabled: !m.proxyPath, action: () => store.edit('Proxy', () => { m.proxyPath = null; }) },
     { label: L('Im Explorer zeigen', 'Show in Explorer'), action: () => ipcRenderer.invoke('shell:show', m.path) },
     { label: L('Umbenennen', 'Rename'), action: async () => { const n = await promptBox(L('Name', 'Name'), m.name); if (n) store.edit('Umbenennen', () => { m.name = n; }); } },
     { label: L('Neu verknüpfen…', 'Relink…'), action: () => relinkMedia(m) },
     '-',
-    { label: L('Aus Projekt entfernen', 'Remove from project'), action: async () => { if (store.p.clips.some((c) => c.mediaId === m.id) && !(await confirmBox(L('Das Medium wird in der Timeline verwendet. Clips ebenfalls entfernen?', 'Media is used in the timeline. Remove its clips too?')))) return; store.edit('Entfernen', (p) => { p.clips = p.clips.filter((c) => c.mediaId !== m.id); p.media = p.media.filter((x) => x.id !== m.id); }); } },
+    { label: L('Aus Projekt entfernen', 'Remove from project'), action: async () => { if (store.p.clips.some((c) => c.mediaId === m.id) && !(await confirmBox(L('Das Medium wird in der Timeline verwendet. Clips ebenfalls entfernen?', 'Media is used in the timeline. Remove its clips too?')))) return; store.edit('Entfernen', (p) => { p.clips = p.clips.filter((c) => c.mediaId !== m.id); p.media = p.media.filter((x) => x.id !== m.id); dropBrokenTransitions(p); }); } },
   ]); });
   return item;
 }
 async function relinkMedia(m) {
   const r = await ipcRenderer.invoke('dialog:open', { properties: ['openFile'], defaultPath: path.dirname(m.path) });
   if (r.canceled) return;
-  store.edit('Neu verknüpfen', () => { m.path = r.filePaths[0]; m.name = path.basename(m.path); m.proxyPath = null; });
+  const file = r.filePaths[0]; let info = null;
+  try { info = await probe(file); } catch (e) { toast(L('Datei nicht lesbar: ', 'Cannot read file: ') + path.basename(file), 'err'); return; }
+  if (IMAGE_EXT.includes(path.extname(file).slice(1).toLowerCase())) { info.type = 'image'; info.duration = 0; }
+  if (info.type !== m.type) { toast(L('Andere Medien-Art – bitte eine passende Datei wählen', 'Different kind of media – pick a matching file'), 'err'); return; }
+  thumbs.delete(m.id); peaks.delete(m.id);
+  store.edit('Neu verknüpfen', () => { const x = store.media(m.id); Object.assign(x, info, { path: file, name: path.basename(file), proxyPath: null }); });
+  ensureMediaCaches();
 }
 function appendSelected() {
   const ms = [...selMedia].map((id) => store.media(id)).filter(Boolean);
@@ -233,7 +242,7 @@ function audioRow(file, name) {
     el('span', { class: 'ic', onclick: (e) => { e.stopPropagation(); if (previewAudio && !previewAudio.paused && previewAudio.dataset.f === file) { previewAudio.pause(); return; } previewAudio?.pause(); previewAudio = new Audio(fileUrl(file)); previewAudio.dataset.f = file; previewAudio.play(); } }, '▶'),
     el('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name),
     el('button', { class: 'btn small', onclick: async (e) => { e.stopPropagation(); const [m] = await importFiles([file], 'root'); if (m) store.edit('Audio', (p) => { const tr = freeAudioTrack(p, store.time, store.time + m.duration); placeMedia(p, m, store.time, { audioTrackId: tr.id }); }); } }, '+'));
-  row.addEventListener('dragstart', async (e) => { e.dataTransfer.setData('text/uri-list', fileUrl(file)); e.dataTransfer.setData('velox/sfx', file); });
+  row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('velox/sfx', file); e.dataTransfer.effectAllowed = 'copy'; window.__dragMedia = { type: 'audio', duration: previewAudio?.dataset.f === file && previewAudio.duration ? previewAudio.duration : 1 }; window.__dragRange = null; });
   return row;
 }
 

@@ -1,6 +1,6 @@
 // Export / rendering: frame-exact offline render with the same GPU compositor as the preview,
 // FFmpeg encoding (H.264/H.265/AV1/ProRes/VP9/GIF, hardware AMF/NVENC/QSV), full audio mix.
-import { store, clipEnd, sourceTime, avgSpeed, sourceLength, speedAt } from '../core/project.js';
+import { store, clipEnd, sourceTime, avgSpeed, sourceLength, speedAt, audibleClips } from '../core/project.js';
 import { el, $, tc, deepClone, fmtBytes, clamp, bus } from '../core/util.js';
 import { L } from '../core/i18n.js';
 import { settings, setSetting, paths } from '../core/settings.js';
@@ -119,7 +119,8 @@ export function openExportDialog() {
       step();
     }, 300);
   }
-  const body = el('div', { style: { width: '640px' } },
+  const checkBox = el('div'); let check = null, dlg = null; import('./editcheck.js').then((e) => { check = e.exportCheckRow(() => dlg.close(null)); if (check.box) checkBox.appendChild(check.box); });
+  const body = el('div', { style: { width: '640px' } }, checkBox,
     el('div', { class: 'form' },
       ...f(L('Vorlage', 'Preset'), presetSel),
       ...f(L('Auflösung', 'Resolution'), el('div', { class: 'row', style: { margin: 0 } }, resSel, wIn, '×', hIn)),
@@ -138,7 +139,7 @@ export function openExportDialog() {
       ...f(L('Branding-Kit', 'Branding kit'), kitSel)),
     el('div', { style: { marginTop: '12px', fontWeight: 600 } }, L('Vorschau', 'Preview')), pv, summary);
   refresh();
-  modal({ title: L('Video exportieren', 'Export video'), body, width: 700, buttons: [
+  dlg = modal({ title: L('Video exportieren', 'Export video'), body, width: 700, onClose: () => check?.stop(), buttons: [
     { label: L('Einzelbild (PNG)', 'Still (PNG)'), onClick: () => { exportStill(); return false; } },
     { label: L('Zur Warteschlange', 'Add to queue'), onClick: async () => { const x = await import('./extras.js'); x.addToQueue({ label: st.name, kitId: kitSel.value || null, opts: { ...st, range: range(), openAfter: false } }); } },
     { label: L('Abbrechen', 'Cancel'), value: null },
@@ -175,13 +176,18 @@ function pickHw(codec, enc) {
 function volumeExpr(clip) {
   const v = clip.volume;
   if (!isKf(v)) return null;
-  // piecewise linear expression in clip-local time (t after asetpts → starts at 0 for the clip)
-  const k = v.kf; let e = String(k[k.length - 1].v);
-  for (let i = k.length - 2; i >= 0; i--) {
-    const a = k[i], b = k[i + 1];
-    e = `if(lt(t,${b.t.toFixed(4)}),${a.v}+(${b.v}-${a.v})*(t-${a.t.toFixed(4)})/${Math.max(1e-4, b.t - a.t).toFixed(4)},${e})`;
+  // same curve as the preview: eased parts become short straight pieces. Clip-local time (t after asetpts starts at 0 for the clip)
+  const k = v.kf, seg = []; // [t0, t1, v0, v1]
+  for (let i = 0; i < k.length - 1; i++) {
+    const a = k[i], b = k[i + 1], e = a.e || 'linear', n = e === 'linear' ? 1 : 8;
+    if (e === 'hold') { seg.push([a.t, b.t, a.v, a.v]); continue; }
+    for (let j = 0; j < n; j++) { const t0 = a.t + (b.t - a.t) * j / n, t1 = a.t + (b.t - a.t) * (j + 1) / n; seg.push([t0, t1, evalParam(v, t0 + 1e-7), evalParam(v, t1 - 1e-7)]); }
   }
-  return `if(lt(t,${k[0].t.toFixed(4)}),${k[0].v},${e})`;
+  const last = k[k.length - 1], num = (q) => +q.toFixed(5);
+  if (!seg.length) return String(num(last.v));
+  const line = ([t0, t1, a, b]) => (Math.abs(b - a) < 1e-6 ? String(num(a)) : `${num(a)}+(${num(b - a)})*(t-${num(t0)})/${Math.max(1e-4, num(t1 - t0))}`);
+  const tree = (i, j) => { if (i === j) return line(seg[i]); const m = (i + j) >> 1; return `if(lt(t,${num(seg[m][1])}),${tree(i, m)},${tree(m + 1, j)})`; }; // balanced: hundreds of points stay a shallow formula
+  return `if(lt(t,${num(k[0].t)}),${num(k[0].v)},if(gte(t,${num(last.t)}),${num(last.v)},${tree(0, seg.length - 1)}))`;
 }
 function atempoChain(s) {
   const out = []; let r = s;
@@ -193,17 +199,18 @@ function atempoChain(s) {
 export function buildAudioGraph(P, rangeStart, rangeEnd, inputOffset) {
   const tracks = P.tracks.filter((t) => t.kind === 'audio');
   const anySolo = tracks.some((t) => t.solo);
-  const clips = P.clips.filter((c) => {
-    if (c.type !== 'audio' || c.muted) return false;
-    const tr = tracks.find((t) => t.id === c.trackId);
-    if (!tr || tr.muted || (anySolo && !tr.solo)) return false;
+  const trackOf = (c) => c._track || tracks.find((t) => t.id === c.trackId); // sound inside nested clips brings its own track settings
+  const clips = audibleClips(P).filter((c) => {
+    const tr = trackOf(c);
+    if (c.muted || c.off || !tr || tr.muted || (anySolo && (c._track || !tr.solo))) return false;
+    const m = P.media.find((x) => x.id === c.mediaId); if (!m || !fs.existsSync(m.path)) return false; // a missing file must not stop the whole export
     return c.start < rangeEnd && clipEnd(c) > rangeStart;
   });
   const inputs = []; const chains = []; const labels = [];
   const voiceRanges = clips.filter((c) => c.audio?.voice).map((c) => [c.start, clipEnd(c)]);
   clips.forEach((c, i) => {
     const m = P.media.find((x) => x.id === c.mediaId); if (!m) return;
-    const tr = tracks.find((t) => t.id === c.trackId);
+    const tr = trackOf(c);
     const srcLen = sourceLength(c);
     const srcStart = c.reverse ? c.in : c.in;
     inputs.push('-ss', srcStart.toFixed(4), '-t', (srcLen + 0.05).toFixed(4), '-i', m.path);
@@ -227,7 +234,7 @@ export function buildAudioGraph(P, rangeStart, rangeEnd, inputOffset) {
     if (A.echo > 0) f.push(`aecho=0.8:0.8:280|560:${(0.5 * A.echo).toFixed(2)}|${(0.3 * A.echo).toFixed(2)}`);
     const ve = volumeExpr(c);
     const gain = (tr?.volume ?? 1) * Math.pow(10, (A.gainDb || 0) / 20);
-    if (ve) f.push(`volume='${ve}':eval=frame`);
+    if (ve) f.push('asetnsamples=n=256:p=0', `volume='${ve}':eval=frame`); // the gain changes once per block: WAV files arrive in 85 ms blocks (audible steps, late), 5 ms is smooth
     const constVol = (isKf(c.volume) ? 1 : c.volume) * gain;
     if (Math.abs(constVol - 1) > 1e-3) f.push(`volume=${constVol.toFixed(4)}`);
     if (A.pan) f.push(`stereotools=balance_out=${A.pan.toFixed(2)}`);
@@ -287,14 +294,16 @@ export class ExportProvider {
       let r = this.readers.get(clip.id);
       if (!r) {
         const [w, h] = this.decodeSize(clip, m);
-        r = new FrameReader(file, { width: w, height: h, fps: Math.min(120, m.fps || 30), start: st });
+        r = new FrameReader(file, { width: w, height: h, fps: Math.min(120, m.fps || 30), start: st, vcodec: file === m.path ? m.vcodec || undefined : /_a\.webm$/i.test(file) ? 'vp9' : null });
         this.readers.set(clip.id, r);
       }
+      r.used = t;
       const data = await r.get(st);
-      if (data) this.frames.set(clip.id, { data, width: r.w, height: r.h, idx: r.index });
+      if (data) this.frames.set(clip.id, { data, width: r.w, height: r.h, idx: r.run + '.' + r.index });
     }
-    // close readers of clips that are over
-    for (const [id, r] of this.readers) { const c = this.P.clips.find((x) => x.id === id); if (!c || clipEnd(c) + 2 < t) { r.kill(); this.readers.delete(id); } }
+    // close readers nobody has asked for in the last half second (clips inside nested sequences count too: they used to
+    // be closed after every single picture, so each one started FFmpeg again)
+    for (const [id, r] of this.readers) if (Math.abs(t - r.used) > 0.5) { r.kill(); this.readers.delete(id); }
   }
   source(clip) {
     const m = this.P.media.find((x) => x.id === clip.mediaId); if (!m) return null;
@@ -316,16 +325,22 @@ export async function startExport(o, { silent = false } = {}) {
   const out = o.out || path.join(o.dir, `${o.name}.${o.fmt}`);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   // scale project to export resolution: compositor works in project units → scale = W / project width
-  const canvas = document.createElement('canvas');
-  const comp = new Compositor(canvas, { preserve: false });
-  comp.setSize(W, H);
-  const prov = new ExportProvider(P, W, H);
-  // if aspect differs from project, the compositor still renders the project frame into WxH
-  const enc = await detectEncoders();
-  const v = videoArgs(o, enc);
   const abort = new AbortController();
-  job = { abort, out, done: 0, total };
+  job = { abort, out, done: 0, total }; // taken at once: a second start while the encoders are tested must not run in parallel
+  // written beside the target and renamed when complete: a cancelled or failed render never destroys an older good export
+  const part = path.join(path.dirname(out), `~${path.basename(out, path.extname(out))}.velox-teil${path.extname(out)}`);
+  const canvas = document.createElement('canvas');
+  let comp, prov, enc, v;
+  try {
+    comp = new Compositor(canvas, { preserve: false });
+    comp.setSize(W, H);
+    prov = new ExportProvider(P, W, H);
+    // if aspect differs from project, the compositor still renders the project frame into WxH
+    enc = await detectEncoders();
+    v = videoArgs(o, enc);
+  } catch (e) { job = null; throw e; }
   const ui = silent ? null : progressUI(out, () => abort.abort());
+  let closed = null;
   bus.emit('export:start', job);
   try {
     if (P.clips.some((c) => c.reverse && c.type === 'video')) { ui?.set(0, L('Bereite Rückwärts-Clips vor…', 'Preparing reversed clips…')); await prov.prepareReverse(); }
@@ -347,12 +362,12 @@ export async function startExport(o, { silent = false } = {}) {
       args.push('-r', String(fps), '-t', ((re - rs)).toFixed(4));
       args.push('-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709');
     }
-    args.push(out);
+    args.push(part);
     console.log('ffmpeg', args.join(' '));
     const proc = spawn(FFMPEG, args, { windowsHide: true });
     let errLog = '';
     proc.stderr.on('data', (d) => { errLog += d.toString(); if (errLog.length > 60000) errLog = errLog.slice(-30000); });
-    let exited = false; const closed = new Promise((res) => proc.on('close', (c) => { exited = true; res(c); }));
+    let exited = false; closed = new Promise((res) => { proc.on('close', (c) => { exited = true; res(c); }); proc.on('error', (e) => { errLog += '\nerror: ' + e.message; exited = true; res(-1); }); });
     const ffFail = () => new Error(L('FFmpeg hat abgebrochen: ', 'FFmpeg stopped: ') + (errLog.split('\n').filter((l) => /error|invalid|not supported|failed|exceed|unsupported/i.test(l)).slice(-3).join(' | ') || errLog.split('\n').slice(-4).join(' ')));
     proc.stdin.on('error', () => {});
     abort.signal.addEventListener('abort', () => { try { proc.kill('SIGKILL'); } catch {} });
@@ -382,18 +397,20 @@ export async function startExport(o, { silent = false } = {}) {
     proc.stdin.end();
     const code = await closed;
     if (code !== 0) throw ffFail();
-    const size = fs.statSync(out).size;
-    ui?.done(L(`Fertig: ${path.basename(out)} (${fmtBytes(size)}) in ${((performance.now() - t0) / 1000).toFixed(1)}s`, `Done: ${path.basename(out)} (${fmtBytes(size)})`));
-    toast(L('Export fertig: ', 'Export done: ') + out, 'ok', 6000);
-    bus.emit('export:done', out);
-    if (settings.copyToDesktop !== false && !o.noDesktopCopy) { try { const desk = paths.desktop; if (path.resolve(path.dirname(out)).toLowerCase() !== path.resolve(desk).toLowerCase()) { fs.copyFileSync(out, path.join(desk, path.basename(out))); } } catch (e) { console.warn('desktop copy', e); } }
-    if (o.openAfter) ipcRenderer.invoke('shell:show', out);
-    return out;
+    const file = await putInPlace(part, out);
+    const size = fs.statSync(file).size;
+    ui?.done(L(`Fertig: ${path.basename(file)} (${fmtBytes(size)}) in ${((performance.now() - t0) / 1000).toFixed(1)}s`, `Done: ${path.basename(file)} (${fmtBytes(size)})`));
+    toast(L('Export fertig: ', 'Export done: ') + file, 'ok', 6000);
+    bus.emit('export:done', file);
+    if (settings.copyToDesktop !== false && !o.noDesktopCopy) { try { const desk = paths.desktop; if (path.resolve(path.dirname(file)).toLowerCase() !== path.resolve(desk).toLowerCase()) await fs.promises.copyFile(file, path.join(desk, path.basename(file))); } catch (e) { console.warn('desktop copy', e); toast(L('Kopie auf den Desktop ging nicht (Datei noch offen?)', 'Could not copy to the desktop (file still open?)'), 'err'); } }
+    if (o.openAfter) ipcRenderer.invoke('shell:show', file);
+    return file;
   } catch (e) {
-    console.error(e);
-    try { fs.existsSync(out) && abort.signal.aborted && fs.unlinkSync(out); } catch {}
+    const cancelled = abort.signal.aborted; if (!cancelled) console.error(e);
+    if (closed) { abort.abort(); await Promise.race([closed, new Promise((r) => setTimeout(r, 4000))]); } // stop FFmpeg, then remove its unfinished file
+    try { fs.unlinkSync(part); } catch {}
     ui?.fail(e.message);
-    if (!abort.signal.aborted) toast(L('Export fehlgeschlagen: ', 'Export failed: ') + e.message, 'err', 9000);
+    if (!cancelled) toast(L('Export fehlgeschlagen: ', 'Export failed: ') + e.message, 'err', 9000);
     throw e;
   } finally {
     prov.close();
@@ -402,6 +419,13 @@ export async function startExport(o, { silent = false } = {}) {
   }
 }
 
+// finished file → its real name; a target that is open in a player gets a number instead of losing the render
+async function putInPlace(part, out) {
+  const ext = path.extname(out), base = out.slice(0, out.length - ext.length);
+  for (let i = 0; i < 4; i++) { try { fs.renameSync(part, out); return out; } catch { await new Promise((r) => setTimeout(r, 300)); } }
+  for (let n = 2; n < 50; n++) { const alt = `${base} (${n})${ext}`; if (fs.existsSync(alt)) continue; fs.renameSync(part, alt); toast(L(`${path.basename(out)} ist noch geöffnet – gespeichert als ${path.basename(alt)}`, `${path.basename(out)} is in use – saved as ${path.basename(alt)}`), 'err', 8000); return alt; }
+  return part;
+}
 function progressUI(out, onCancel) {
   const bar = el('i'); const txt = el('div', { class: 'muted', style: { marginTop: '8px' } }, L('Starte…', 'Starting…'));
   const thumb = el('canvas', { width: 480, height: 270, style: { width: '100%', background: '#000', borderRadius: '8px', marginBottom: '10px' } });

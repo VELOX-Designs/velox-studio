@@ -23,10 +23,10 @@ const selAudioish = () => { const s = store.selectedClips(); const c = s.find((x
 const srcToTl = (c, s) => c.start + (c.reverse ? (c.in + sourceLength(c) - s) : (s - c.in)) / (c.speed || 1);
 
 // ------------------------------------------------------------------ scene detection
-export async function detectScenes(file, start, len, threshold = 0.32, onProgress) {
+export async function detectScenes(file, start, len, threshold = 0.32, onProgress, signal) {
   const out = [];
   await ff(['-ss', String(start), '-t', String(len), '-i', file, '-an', '-vf', `scale=320:-2,select='gt(scene,${threshold})',showinfo`, '-f', 'null', '-'], {
-    duration: len, onProgress,
+    duration: len, onProgress, signal,
     onStderr: (s) => { for (const m of s.matchAll(/pts_time:([\d.]+)/g)) out.push(start + parseFloat(m[1])); },
   });
   return out;
@@ -107,15 +107,19 @@ export async function loudnessCurve(m, winSec = 0.5) {
 
 // ------------------------------------------------------------------ whisper subtitles (FFmpeg whisper filter, whisper.cpp model)
 const WHISPER_MODELS = { base: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin', small: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin', 'large-v3-turbo': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin' };
-export async function ensureWhisperModel() {
+// the speech model that is there already (chosen one, else the biggest in the models folder), null = none yet
+export function whisperModel() {
   if (settings.whisperModel && fs.existsSync(settings.whisperModel)) return settings.whisperModel;
-  const dir = path.join(paths.userData, 'models');
-  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) if (f.startsWith('ggml-') && f.endsWith('.bin')) { setSetting('whisperModel', path.join(dir, f)); return settings.whisperModel; }
+  const dir = path.join(paths.userData, 'models'), have = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((f) => f.startsWith('ggml-') && f.endsWith('.bin')).map((f) => path.join(dir, f)).sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
+  if (have[0]) setSetting('whisperModel', have[0]); return have[0] || null;
+}
+export async function ensureWhisperModel() {
+  const have = whisperModel(); if (have) return have; const dir = path.join(paths.userData, 'models');
   return new Promise((resolve) => {
-    const pick = el('select', {}, el('option', { value: 'base' }, 'base (148 MB, schnell)'), el('option', { value: 'small' }, 'small (488 MB, genauer)'), el('option', { value: 'large-v3-turbo' }, 'large-v3-turbo q5 (574 MB, am besten)'));
-    modal({ title: L('Sprachmodell für Untertitel', 'Speech model for subtitles'),
+    const pick = el('select', {}, el('option', { value: 'base' }, 'base (148 MB, schnell)'), el('option', { value: 'small' }, 'small (488 MB, genauer)'), el('option', { value: 'large-v3-turbo', selected: '' }, L('large-v3-turbo q5 (574 MB, am besten)', 'large-v3-turbo q5 (574 MB, best)')));
+    modal({ title: L('Sprachmodell', 'Speech model'),
       body: el('div', { style: { maxWidth: '480px', lineHeight: '1.6' } },
-        el('p', {}, L('Automatische Untertitel laufen komplett lokal mit whisper.cpp (in FFmpeg eingebaut). Dafür wird einmalig ein Modell benötigt.', 'Auto subtitles run fully locally with whisper.cpp (built into FFmpeg). A model is needed once.')),
+        el('p', {}, L('Untertitel und gesprochenes Feedback laufen komplett lokal mit whisper.cpp (in FFmpeg eingebaut). Dafür wird einmalig ein Modell benötigt.', 'Subtitles and spoken feedback run fully locally with whisper.cpp (built into FFmpeg). A model is needed once.')),
         el('p', {}, L('Download von huggingface.co/ggerganov/whisper.cpp:', 'Download from huggingface.co/ggerganov/whisper.cpp:')), pick,
         el('p', { class: 'muted' }, L('Oder eine vorhandene ggml-*.bin wählen.', 'Or choose an existing ggml-*.bin.'))),
       buttons: [
@@ -136,12 +140,13 @@ async function download(url, out) {
     throw new Error(L('Download fehlgeschlagen (Internet/Firewall?): ', 'Download failed: ') + (last?.message || ''));
   } finally { pm.close(); }
 }
-export async function transcribe(file, start, len, lang = 'auto', onProgress) {
+export async function transcribe(file, start, len, lang = 'auto', onProgress, signal, pre = '') { // pre = filters before the speech model, e.g. louder for a quiet microphone
   const model = await ensureWhisperModel(); if (!model) throw new Error(L('Kein Sprachmodell', 'No speech model'));
   const srt = path.join(cacheDir('subs'), cacheKey(file) + `_${start.toFixed(2)}_${len.toFixed(2)}.srt`);
   const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
-  await ff(['-ss', String(start), '-t', String(len), '-i', file, '-vn', '-af', `aresample=16000,whisper=model='${esc(model)}':language=${lang}:queue=8:destination='${esc(srt)}':format=srt`, '-f', 'null', '-'], { duration: len, onProgress });
-  return parseSrt(fs.readFileSync(srt, 'utf8'));
+  try { fs.unlinkSync(srt); } catch {}
+  await ff(['-ss', String(start), '-t', String(len), '-i', file, '-vn', '-af', `${pre}aresample=16000,whisper=model='${esc(model)}':language=${lang}:queue=8:destination='${esc(srt)}':format=srt`, '-f', 'null', '-'], { duration: len, onProgress, signal });
+  return fs.existsSync(srt) ? parseSrt(fs.readFileSync(srt, 'utf8')) : []; // nothing spoken → no file
 }
 
 // ------------------------------------------------------------------ natural AI voices (Piper, local)
@@ -334,10 +339,10 @@ export async function autoEdit({ style = 'montage', mediaIds, musicId, length = 
 registerCommands([
   { id: 'aiSceneDetect', name: { de: 'Szenen erkennen & teilen', en: 'Detect scenes & split' }, cat: 'ai', args: '{ threshold? }', run: async ({ threshold = 0.32 } = {}) => {
     const c = selVideo(); const m = store.media(c.mediaId);
-    const pm = progressModal(L('Szenenerkennung…', 'Detecting scenes…'));
+    const pm = progressModal(L('Szenenerkennung…', 'Detecting scenes…')); const ac = new AbortController(); pm.onCancel(() => ac.abort());
     try {
       const len = sourceLength(c); const lo = c.reverse ? c.in : c.in;
-      const cuts = await detectScenes(m.path, lo, len, threshold, (p) => pm.set(p));
+      const cuts = await detectScenes(m.path, lo, len, threshold, (p) => pm.set(p), ac.signal);
       const times = cuts.map((s) => frame(srcToTl(c, s))).filter((t) => t > c.start + 0.1 && t < clipEnd(c) - 0.1);
       store.edit('Szenen teilen', (p) => { const ids = new Set([c.id, ...store.linked(c).map((l) => l.id)]); for (const t of times.sort((a, b) => b - a)) { const r = splitAt(p, t, ids); } });
       toast(L(`${times.length} Szenenwechsel gefunden`, `${times.length} scene changes found`), 'ok');
@@ -362,14 +367,15 @@ registerCommands([
     toast(L('Analysiere Beats…', 'Analysing beats…'));
     const r = await detectBeats(m.path, c.in, sourceLength(c));
     const times = r.beats.map((s) => srcToTl(c, s)).filter((t) => t >= c.start && t < clipEnd(c));
-    store.edit('Beat-Marker', (p) => { for (const t of times) p.markers.push({ id: uid('mk'), t: frame(t), name: '', color: '#7c5cff' }); });
+    store.edit('Beat-Marker', (p) => { p.markers = p.markers.filter((k) => !(k.beat || (k.color === '#7c5cff' && !k.name))); for (const t of times) p.markers.push({ id: uid('mk'), t: frame(t), name: '', color: '#7c5cff', beat: true }); }); // replaces the old grid
     toast(L(`${r.bpm} BPM · ${times.length} Beats markiert`, `${r.bpm} BPM · ${times.length} beats marked`), 'ok');
     return { bpm: r.bpm, beats: times };
   } },
   { id: 'aiCutToBeats', name: { de: 'Auswahl auf Beat-Marker schneiden', en: 'Cut selection to beat markers' }, cat: 'ai', run: () => {
     const s = store.selectedClips(); if (!s.length) throw new Error(L('Clips auswählen', 'Select clips'));
     const ids = new Set(s.flatMap((c) => [c.id, ...store.linked(c).map((l) => l.id)]));
-    store.edit('Auf Beats schneiden', (p) => { for (const mk of [...p.markers].sort((a, b) => b.t - a.t)) { const r = splitAt(p, mk.t, ids); r.forEach((x) => ids.add(x.id)); } });
+    const grid = store.p.markers.some((k) => k.beat) ? (k) => k.beat : (k) => !k.section && !k.feedback; // remarks and song parts are no cut points
+    store.edit('Auf Beats schneiden', (p) => { for (const mk of p.markers.filter(grid).sort((a, b) => b.t - a.t)) { const r = splitAt(p, mk.t, ids); r.forEach((x) => ids.add(x.id)); } });
   } },
   { id: 'aiHighlights', name: { de: 'Highlights finden', en: 'Find highlights' }, cat: 'ai', run: async ({ count = 8 } = {}) => {
     const c = selAudioish(); const m = store.media(c.mediaId);
@@ -390,9 +396,9 @@ registerCommands([
         modal({ title: L('Untertitel – Sprache', 'Subtitles – language'), body: s, buttons: [{ label: L('Abbrechen', 'Cancel'), value: null }, { label: 'Start', cls: 'primary', onClick: () => s.value }], onClose: (v) => res(v) }); });
       if (!lang) return;
     }
-    const pm = progressModal(L('Transkribiere (lokal)…', 'Transcribing (local)…'));
+    const pm = progressModal(L('Transkribiere (lokal)…', 'Transcribing (local)…')); const ac = new AbortController(); pm.onCancel(() => ac.abort());
     try {
-      const segs = await transcribe(m.path, c.in, sourceLength(c), lang, (p) => pm.set(p));
+      const segs = await transcribe(m.path, c.in, sourceLength(c), lang, (p) => pm.set(p), ac.signal);
       const st = style || BUILTIN_PRESETS.find((x) => x.id === 'txt_tiktok').text;
       store.edit('Untertitel', (p) => {
         const tr = freeVideoTrack(p, c.start, clipEnd(c), 1);
@@ -408,7 +414,7 @@ registerCommands([
   } },
   { id: 'importSrt', name: { de: 'SRT-Untertitel importieren', en: 'Import SRT subtitles' }, cat: 'ai', run: async ({ file } = {}) => {
     if (!file) { const r = await require('electron').ipcRenderer.invoke('dialog:open', { filters: [{ name: 'SRT', extensions: ['srt'] }], properties: ['openFile'] }); if (r.canceled) return; file = r.filePaths[0]; }
-    const segs = parseSrt(fs.readFileSync(file, 'utf8'));
+    const segs = parseSrt(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); if (!segs.length) throw new Error(L('Keine Untertitel in der Datei gefunden', 'No subtitles found in this file'));
     const st = BUILTIN_PRESETS.find((x) => x.id === 'txt_sub').text;
     store.edit('SRT', (p) => { const end = Math.max(...segs.map((s) => s.end)); const tr = freeVideoTrack(p, 0, end, 1); for (const s of segs) p.clips.push(newClip({ trackId: tr.id, type: 'text', name: s.text.slice(0, 30), start: frame(s.start), dur: Math.max(0.2, s.end - s.start), text: { ...defaultTextLite(), ...st, content: s.text }, transform: { ...defaultTransform(), y: p.settings.height * 0.35 } })); });
     toast(L(`${segs.length} Untertitel importiert`, `${segs.length} subtitles imported`), 'ok');

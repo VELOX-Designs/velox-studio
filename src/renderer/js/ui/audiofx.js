@@ -81,23 +81,24 @@ export function audioPopover(anchor) {
     const db = (v) => (v <= 0.001 ? '-∞' : (20 * Math.log10(v)).toFixed(1)) + ' dB';
     const vl = el('b', { class: 'tc' }, db(vol));
     const vs = el('input', { type: 'range', min: 0, max: 3, step: 0.01, value: vol, style: { flex: 1 } });
-    vs.oninput = () => { vl.textContent = db(+vs.value); store.p.clips.forEach((x) => { if (a.includes(x)) x.volume = +vs.value; }); store.touch(); };
-    vs.onchange = () => store.edit('Lautstärke', () => {});
+    const ids = a.map((x) => x.id), cur = () => ids.map((i) => store.clip(i)).filter(Boolean); let live = false; // by id: after an undo the clip objects are new ones
+    vs.oninput = () => { if (!live) { live = true; store.begin(L('Lautstärke', 'Volume')); } vl.textContent = db(+vs.value); cur().forEach((x) => { x.volume = +vs.value; }); store.touch(); };
+    vs.onchange = () => { if (live) { live = false; store.end(); } };
     const ps = el('input', { type: 'range', min: -12, max: 12, step: 1, value: c.audio.pitch || 0, style: { flex: 1 } });
     const pl = el('b', { class: 'tc' }, (c.audio.pitch || 0) + ' HT');
     ps.oninput = () => { pl.textContent = ps.value + ' HT'; };
     ps.onchange = () => applyAudioFx({ pitch: +ps.value });
-    const fadeBtn = (d) => el('span', { class: 'chip', onclick: () => store.edit('Fade', () => a.forEach((x) => { x.fadeIn = Math.min(d, x.dur / 2); x.fadeOut = Math.min(d, x.dur / 2); })) }, d ? d + ' s' : L('aus', 'off'));
+    const fadeBtn = (d) => el('span', { class: 'chip', onclick: () => store.edit('Fade', () => cur().forEach((x) => { x.fadeIn = Math.min(d, x.dur / 2); x.fadeOut = Math.min(d, x.dur / 2); })) }, d ? d + ' s' : L('aus', 'off'));
     pop.append(
       el('div', { class: 'row' }, el('b', {}, '🔊 ' + L('Audio', 'Audio')), el('span', { class: 'spacer' }), el('span', { class: 'muted' }, a.length + ' Clip(s)')),
       el('div', { class: 'row' }, el('span', { style: { width: '84px' } }, L('Lautstärke', 'Volume')), vs, vl),
       el('div', { class: 'row' }, el('span', { style: { width: '84px' } }, L('Tonhöhe', 'Pitch')), ps, pl),
       el('div', { class: 'row' }, el('span', { style: { width: '84px' } }, L('Ein/Aus-Fade', 'Fade in/out')), el('div', { class: 'chips' }, fadeBtn(0), fadeBtn(0.3), fadeBtn(1), fadeBtn(2))),
       el('div', { class: 'row' }, el('span', { style: { width: '84px' } }, L('Tempo', 'Speed')), el('div', { class: 'chips' }, ...[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => el('span', { class: 'chip', onclick: () => run('setSpeed', { speed: v }) }, v + 'x')),
-        el('label', { class: 'chip' }, (() => { const cb = el('input', { type: 'checkbox', checked: !c.audio.pitchShift }); cb.onchange = () => store.edit('Tonhöhe', () => a.forEach((x) => { x.audio.pitchShift = !cb.checked; })); return cb; })(), ' ' + L('Tonhöhe halten', 'Keep pitch')))),
+        el('label', { class: 'chip' }, (() => { const cb = el('input', { type: 'checkbox', checked: !c.audio.pitchShift }); cb.onchange = () => store.edit('Tonhöhe', () => cur().forEach((x) => { x.audio.pitchShift = !cb.checked; })); return cb; })(), ' ' + L('Tonhöhe halten', 'Keep pitch')))),
       el('div', { class: 'muted' }, L('Stimm- & Sound-Effekte', 'Voice & sound effects')),
       el('div', { class: 'chips' }, ...Object.entries(VOICE_FX).map(([k, v]) => el('span', { class: 'chip' + ((c.audio.voiceFx || 'none') === k ? ' on' : ''), onclick: () => { applyAudioFx({ voiceFx: k === 'none' ? '' : k }); pop.remove(); } }, N(v.n))),
-        ...Object.entries(SPEED_FX).map(([k, v]) => el('span', { class: 'chip', onclick: async () => { store.edit('Audio-Preset', () => a.forEach((x) => { x.audio.pitchShift = true; })); await run('setSpeed', { speed: v.speed }); if (v.fx) applyAudioFx({ voiceFx: v.fx }); pop.remove(); } }, N(v.n)))),
+        ...Object.entries(SPEED_FX).map(([k, v]) => el('span', { class: 'chip', onclick: async () => { store.edit('Audio-Preset', () => cur().forEach((x) => { x.audio.pitchShift = true; })); await run('setSpeed', { speed: v.speed }); if (v.fx) applyAudioFx({ voiceFx: v.fx }); pop.remove(); } }, N(v.n)))),
       el('div', { class: 'row' },
         el('button', { class: 'btn small', onclick: () => run('aiEnhanceAudio') }, '🎙 ' + L('Stimme verbessern', 'Enhance voice')),
         el('button', { class: 'btn small', onclick: () => run('aiVoiceIsolate') }, '🎤 ' + L('Stimme isolieren', 'Isolate voice')),

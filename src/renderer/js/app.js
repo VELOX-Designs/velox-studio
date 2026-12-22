@@ -40,6 +40,9 @@ async function boot() {
   await import('./ui/songfollow.js');
   await import('./ui/portal.js');
   await import('./ui/besonders.js');
+  await import('./ui/editcheck.js');
+  await import('./ui/feedback.js');
+  await import('./ui/songswap.js');
   await import('./ui/exporter.js');
   await import('./ai/tools.js');
   await import('./ai/neural.js');
@@ -110,9 +113,14 @@ async function boot() {
   window.__velox = { store, engine, bus, paths, run: (await import('./core/commands.js')).run };
   fileops.startAutosave();
   // close handling
+  let closing = false;
   ipcRenderer.on('app:request-close', async () => {
-    if (await fileops.confirmDiscard()) { ipcRenderer.send('app:clean-exit'); ipcRenderer.send('win:force-close'); }
+    ipcRenderer.send('app:close-asked');
+    if (closing) return; closing = true; // a second click on ✕ must not stack the question
+    let ok = false; try { ok = await fileops.confirmDiscard(); } finally { closing = false; }
+    if (ok) { ipcRenderer.send('app:clean-exit'); ipcRenderer.send('win:force-close'); }
   });
+  ipcRenderer.send('app:ready-to-ask');
   const recovered = await fileops.checkRecovery();
   const arg = new URLSearchParams(location.search).get('open');
   const openArg = async (f) => {

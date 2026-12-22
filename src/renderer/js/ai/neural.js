@@ -218,9 +218,9 @@ async function slowmo(factor = 4, mode = 'slow') {
   const out = `${work}_x${factor}_${mode}.mp4`;
   const pm = progressModal(L(`KI-Zeitlupe ×${factor} (RIFE)…`, `AI slow motion ×${factor} (RIFE)…`));
   let cancelled = false; let proc = null; pm.onCancel(() => { cancelled = true; proc?.kill(); });
+  const inDir = work + '_in', outDir = work + '_out';
   try {
     if (!fs.existsSync(out)) {
-      const inDir = work + '_in', outDir = work + '_out';
       fs.rmSync(inDir, { recursive: true, force: true }); fs.rmSync(outDir, { recursive: true, force: true }); fs.mkdirSync(inDir, { recursive: true }); fs.mkdirSync(outDir, { recursive: true });
       pm.set(0.02, L('Frames extrahieren…', 'Extracting frames…'));
       await ff(['-ss', String(start), '-t', String(dur), '-i', m.path, '-fps_mode', 'passthrough', path.join(inDir, '%08d.png')]);
@@ -251,7 +251,7 @@ async function slowmo(factor = 4, mode = 'slow') {
       for (const l of store.linked(c)) { if (l.type === 'audio' && mode === 'slow') { l.speed = dur / nm.duration; l.dur = c.dur; l.start = c.start; } }
     });
     toast(L('KI-Zeitlupe fertig', 'AI slow motion done'), 'ok');
-  } finally { pm.close(); }
+  } finally { pm.close(); for (const d of [inDir, outDir]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } } // aborted runs left hundreds of MB of single frames
 }
 
 async function voiceIsolate() {

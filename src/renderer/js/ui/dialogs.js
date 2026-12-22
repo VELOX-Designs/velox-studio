@@ -11,8 +11,9 @@ export function toast(msg, type = '', ms = 3200) {
 export function modal({ title, body, buttons = [], width, onClose, closable = true }) {
   const root = $('#modal-root');
   const box = el('div', { class: 'modal', style: width ? { width: width + 'px' } : null });
-  const close = (v) => { bg.remove(); document.removeEventListener('keydown', esc, true); onClose?.(v); };
-  const esc = (e) => { if (e.key === 'Escape' && closable) { e.stopPropagation(); close(null); } };
+  let gone = false;
+  const close = (v) => { if (gone) return; gone = true; bg.remove(); document.removeEventListener('keydown', esc, true); onClose?.(v); };
+  const esc = (e) => { if (e.key !== 'Escape' || root.lastElementChild !== bg) return; if (closable) { e.stopImmediatePropagation(); close(null); } }; // only the top-most dialog reacts
   const head = el('div', { class: 'modal-h' }, title || '', closable ? el('button', { class: 'icon-btn x', onclick: () => close(null) }, '✕') : null);
   const b = el('div', { class: 'modal-b' });
   if (typeof body === 'string') b.innerHTML = body; else if (body) b.appendChild(body);
@@ -85,6 +86,7 @@ export function progressModal(title) {
   const bar = el('i'); const txt = el('div', { class: 'muted', style: { marginTop: '8px' } }, '');
   let cancelled = false; let onCancel = null;
   const m = modal({ title, closable: false, body: el('div', { style: { width: '440px' } }, el('div', { class: 'progress' }, bar), txt),
-    buttons: [{ label: L('Abbrechen', 'Cancel'), onClick: () => { cancelled = true; onCancel?.(); return false; } }] });
-  return { set(p, t) { bar.style.width = (Math.max(0, Math.min(1, p)) * 100).toFixed(1) + '%'; if (t !== undefined) txt.textContent = t; }, close: () => m.close(), get cancelled() { return cancelled; }, onCancel(f) { onCancel = f; } };
+    buttons: [{ label: L('Abbrechen', 'Cancel'), onClick: () => { cancelled = true; btn.disabled = true; btn.textContent = L('Wird abgebrochen…', 'Cancelling…'); onCancel?.(); return false; } }] });
+  const btn = m.box.querySelector('.modal-f button'), foot = btn.parentElement; foot.style.display = 'none'; // shown only when the running job can really be stopped
+  return { set(p, t) { bar.style.width = (Math.max(0, Math.min(1, p)) * 100).toFixed(1) + '%'; if (t !== undefined) txt.textContent = t; }, close: () => m.close(), get cancelled() { return cancelled; }, onCancel(f) { onCancel = f; foot.style.display = ''; } };
 }

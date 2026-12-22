@@ -21,6 +21,8 @@ app.setPath('userData', process.env.VELOX_USERDATA || path.join(app.getPath('app
 
 let win = null;
 let forceClose = false;
+let canAsk = false; // the editor has started and answers the question "save changes?"; before that (or after a crash) the window just closes
+let askT = null;
 
 function createWindow() {
   Menu.setApplicationMenu(null);
@@ -46,9 +48,20 @@ function createWindow() {
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), f ? { query: { open: f } } : undefined);
   win.once('ready-to-show', () => { win.maximize(); win.show(); });
   win.on('close', (e) => {
-    if (forceClose) return;
+    if (forceClose || !canAsk || win.webContents.isCrashed()) return;
     e.preventDefault();
     win.webContents.send('app:request-close');
+    clearTimeout(askT); askT = setTimeout(async () => { // no answer: the editor hangs
+      const r = await dialog.showMessageBox(win, { type: 'warning', title: 'VELOX Studio', message: 'VELOX antwortet nicht.', detail: 'Beim nächsten Start wird die letzte automatische Sicherung angeboten.', buttons: ['Weiter warten', 'Trotzdem beenden'], defaultId: 0, cancelId: 0 });
+      if (r.response === 1) { forceClose = true; win.destroy(); }
+    }, 8000);
+  });
+  win.webContents.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument) canAsk = false; }); // reload: the editor has to report again
+  win.webContents.on('render-process-gone', async (_e, d) => {
+    canAsk = false; clearTimeout(askT);
+    if (forceClose || d.reason === 'clean-exit' || d.reason === 'killed') return;
+    const r = await dialog.showMessageBox(win, { type: 'error', title: 'VELOX Studio', message: 'VELOX ist abgestürzt.', detail: 'Neu laden bietet die letzte automatische Sicherung an. Grund: ' + d.reason, buttons: ['Neu laden', 'Beenden'], defaultId: 0, cancelId: 1 });
+    if (r.response === 0) win.reload(); else { forceClose = true; win.destroy(); }
   });
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
@@ -68,6 +81,8 @@ process.on('unhandledRejection', (e) => logLine('main-rejection', e?.stack || e)
 app.on('render-process-gone', (_e, _wc, d) => logLine('renderer-gone', JSON.stringify(d)));
 app.on('child-process-gone', (_e, d) => logLine('child-gone', JSON.stringify(d)));
 ipcMain.on('log', (_e, kind, msg) => logLine(kind, msg));
+ipcMain.on('app:ready-to-ask', () => { canAsk = true; });
+ipcMain.on('app:close-asked', () => clearTimeout(askT));
 ipcMain.handle('app:sysinfo', async () => { let gpu = null; try { gpu = await app.getGPUInfo('basic'); } catch {} return { os: require('os').release(), arch: process.arch, cpus: require('os').cpus()[0]?.model, ram: Math.round(require('os').totalmem() / 1e9) + ' GB', electron: process.versions.electron, chrome: process.versions.chrome, gpu: gpu?.gpuDevice, gpuFeatures: app.getGPUFeatureStatus(), log: logFile() }; });
 // single instance: a second start focuses the running window
 if (!app.requestSingleInstanceLock() && !process.argv.some((a) => a.startsWith('--remote-debugging-port'))) { app.quit(); }

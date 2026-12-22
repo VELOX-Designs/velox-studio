@@ -45,24 +45,38 @@ const DEFAULTS = {
   hwAccel: 'auto',
   exportDir: '',
   whisperModel: '',
+  songFolder: '', // for "Song tauschen"
+  feedbackLead: 0.35, // s, the remark sits this long before the key press
+  feedbackPause: false,
   libraryFolders: [],
   accent: '#1ec8d4',
 };
+
+// written beside the target and renamed: a crash or a full disk never leaves half a file behind
+export function writeFileSafe(f, data) {
+  const tmp = f + '.tmp'; fs.writeFileSync(tmp, data);
+  try { fs.renameSync(tmp, f); } catch { fs.writeFileSync(f, data); try { fs.unlinkSync(tmp); } catch {} } // target locked for a moment (virus scanner …)
+}
+// JSON with a last good copy (.bak). A damaged file is kept as .defekt instead of being overwritten without a word.
+function readJsonSafe(f) {
+  const read = (x) => { const j = JSON.parse(fs.readFileSync(x, 'utf8').replace(/^\uFEFF/, '')); if (!j || typeof j !== 'object') throw new Error('leer'); return j; };
+  try { const j = read(f); try { fs.copyFileSync(f, f + '.bak'); } catch {} return j; } catch (e) {
+    if (fs.existsSync(f)) { console.warn('damaged file:', f, e.message); try { fs.copyFileSync(f, f + '.defekt'); } catch {} }
+    try { return read(f + '.bak'); } catch { return null; }
+  }
+}
 
 export const settings = deepClone(DEFAULTS);
 let file = '';
 export function loadSettings() {
   file = path.join(paths.userData, 'settings.json');
-  try { Object.assign(settings, JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''))); } catch {}
+  Object.assign(settings, readJsonSafe(file) || {});
   if (!settings.exportDir || settings.exportDir === paths.desktop) settings.exportDir = path.join(paths.velox, 'Exporte');
 }
 let saveT = null;
-export function saveSettings() {
-  clearTimeout(saveT);
-  saveT = setTimeout(() => {
-    try { fs.writeFileSync(file, JSON.stringify(settings, null, 2)); } catch (e) { console.error(e); }
-  }, 200);
-}
+function flushSettings() { if (!saveT) return; clearTimeout(saveT); saveT = null; try { writeFileSafe(file, JSON.stringify(settings, null, 2)); } catch (e) { console.error(e); } }
+export function saveSettings() { clearTimeout(saveT); saveT = setTimeout(flushSettings, 200); }
+window.addEventListener('beforeunload', flushSettings); // changes made right before closing
 export function setSetting(k, v) { settings[k] = v; saveSettings(); bus.emit('settings', k, v); }
 
 export function addRecent(p) {
@@ -76,15 +90,15 @@ let presetsFile = '';
 export let userPresets = { effects: [], color: [], text: [], transition: [], velocity: [], template: [] };
 export function loadPresets() {
   presetsFile = path.join(paths.userData, 'presets', 'user-presets.json');
-  try { Object.assign(userPresets, JSON.parse(fs.readFileSync(presetsFile, 'utf8'))); } catch {}
+  Object.assign(userPresets, readJsonSafe(presetsFile) || {});
 }
 export function savePreset(kind, preset) {
   (userPresets[kind] ||= []).push(preset);
-  fs.writeFileSync(presetsFile, JSON.stringify(userPresets, null, 2));
+  writeFileSafe(presetsFile, JSON.stringify(userPresets, null, 2));
   bus.emit('presets');
 }
 export function deletePreset(kind, id) {
   userPresets[kind] = (userPresets[kind] || []).filter((p) => p.id !== id);
-  fs.writeFileSync(presetsFile, JSON.stringify(userPresets, null, 2));
+  writeFileSafe(presetsFile, JSON.stringify(userPresets, null, 2));
   bus.emit('presets');
 }

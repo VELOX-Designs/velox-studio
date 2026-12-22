@@ -1,6 +1,7 @@
 // Editing commands (registered in the central registry → menus, shortcuts, automation API).
 import { registerCommands, run } from '../core/commands.js';
-import { setTransitionOverlap } from '../core/project.js';
+import { setTransitionOverlap, audioSpot } from '../core/project.js';
+import { evalParam, isKf } from '../core/keyframes.js';
 import { store, clipEnd, splitAt, removeClip, rippleTrack, trimClipStart, trimClipEnd, setClipSpeed, setClipRamp, newTrack, newClip, dropBrokenTransitions, sourceTime, rippleDeleteRange, clearRange, sourceLength } from '../core/project.js';
 import { uid, deepClone, bus } from '../core/util.js';
 import { settings, setSetting, savePreset, userPresets } from '../core/settings.js';
@@ -25,12 +26,6 @@ const needSel = () => {
   if (under.length) { store.select(under.map((c) => c.id)); return under; }
   throw new Error(L('Kein Clip am Playhead – Playhead auf einen Clip setzen oder Clip anklicken', 'No clip at the playhead – move the playhead onto a clip or click one'));
 };
-// clips under playhead on target tracks if nothing selected
-function selOrUnderPlayhead() {
-  const s = sel(); if (s.length) return s;
-  const t = store.time;
-  return store.p.clips.filter((c) => c.start <= t && clipEnd(c) > t && !store.track(c.trackId)?.locked);
-}
 let clipboard = null;
 
 registerCommands([
@@ -71,20 +66,20 @@ registerCommands([
       const dt = frame(store.time) - clipboard.t0; const map = new Map(); const links = new Map(); const out = [];
       for (const c0 of clipboard.clips) {
         const c = deepClone(c0); const old = c.id; c.id = uid('clp'); map.set(old, c.id); c.start += dt;
-        if (!p.tracks.find((t) => t.id === c.trackId)) c.trackId = p.tracks.find((t) => t.kind === (c.type === 'audio' ? 'audio' : 'video')).id;
+        if (!p.tracks.find((t) => t.id === c.trackId && !t.locked)) c.trackId = p.tracks.find((t) => t.kind === (c.type === 'audio' ? 'audio' : 'video')).id;
         if (c.linkId) { if (!links.has(c.linkId)) links.set(c.linkId, uid('lnk')); c.linkId = links.get(c.linkId); }
-        clearRange(p, c.trackId, c.start, clipEnd(c)); p.clips.push(c); out.push(c.id);
+        landOn(p, c); p.clips.push(c); out.push(c.id);
       }
       for (const t of clipboard.transitions) p.transitions.push({ ...deepClone(t), id: uid('tr'), a: map.get(t.a), b: map.get(t.b) });
-      store.select(out);
+      dropBrokenTransitions(p); store.select(out);
     });
   } },
   { id: 'duplicate', name: { de: 'Duplizieren', en: 'Duplicate' }, cat: 'edit', key: 'Ctrl+D', run: () => {
     const s = needSel();
     store.edit('Duplizieren', (p) => {
       const end = Math.max(...s.map(clipEnd)), t0 = Math.min(...s.map((c) => c.start)); const links = new Map(); const out = [];
-      for (const c0 of s) { const c = deepClone(c0); c.id = uid('clp'); c.start = end + (c0.start - t0); if (c.linkId) { if (!links.has(c.linkId)) links.set(c.linkId, uid('lnk')); c.linkId = links.get(c.linkId); } clearRange(p, c.trackId, c.start, clipEnd(c)); p.clips.push(c); out.push(c.id); }
-      store.select(out);
+      for (const c0 of s) { const c = deepClone(c0); c.id = uid('clp'); c.start = end + (c0.start - t0); if (c.linkId) { if (!links.has(c.linkId)) links.set(c.linkId, uid('lnk')); c.linkId = links.get(c.linkId); } landOn(p, c); p.clips.push(c); out.push(c.id); }
+      dropBrokenTransitions(p); store.select(out);
     });
   } },
   { id: 'delete', name: { de: 'Löschen', en: 'Delete' }, cat: 'edit', key: 'Delete,Backspace', run: () => {
@@ -93,19 +88,17 @@ registerCommands([
     store.edit('Löschen', (p) => { for (const c of s) removeClip(p, c.id, false); if (settings.magnet) rippleTrack(p, p.tracks.find((t) => t.kind === 'video').id); dropBrokenTransitions(p); });
   } },
   { id: 'rippleDelete', name: { de: 'Ripple-Löschen', en: 'Ripple delete' }, cat: 'edit', key: 'Shift+Delete', run: () => {
-    const s = needSel();
-    store.edit('Ripple-Löschen', (p) => {
-      const ranges = s.map((c) => [c.start, clipEnd(c), c.trackId]).sort((a, b) => b[0] - a[0]);
-      for (const c of s) removeClip(p, c.id, false);
-      for (const [a, b, tid] of ranges) {
-        const tracks = new Set([tid, ...s.filter((c) => c.start === a).map((c) => c.trackId)]);
-        const blocked = p.clips.some((c) => !tracks.has(c.trackId) && c.start < b && clipEnd(c) > a);
-        for (const c of p.clips) if ((tracks.has(c.trackId) || !blocked) && c.start >= b - 1e-4) c.start -= b - a;
-      }
-      dropBrokenTransitions(p);
-    });
+    const s0 = needSel(); // the sound that belongs to a clip goes with it (otherwise the gap cannot close)
+    const gone = [...new Set(s0.flatMap((c) => [c, ...(tl.linkedSel ? store.linked(c) : [])]))].filter((c) => !store.track(c.trackId)?.locked);
+    store.edit('Ripple-Löschen', (p) => { for (const c of gone) removeClip(p, c.id, false); closeHoles(p, gone.map((c) => ({ trackId: c.trackId, a: c.start, b: clipEnd(c), sound: c.type === 'audio' }))); dropBrokenTransitions(p); });
   } },
-  { id: 'closeGaps', name: { de: 'Alle Lücken schließen', en: 'Close all gaps' }, cat: 'edit', run: () => store.edit('Lücken schließen', (p) => { for (const t of p.tracks) rippleTrack(p, t.id); dropBrokenTransitions(p); }) },
+  { id: 'closeGaps', name: { de: 'Alle Lücken schließen', en: 'Close all gaps' }, cat: 'edit', args: '{ trackId? }', run: ({ trackId } = {}) => store.edit('Lücken schließen', (p) => {
+    // only the main video track (or the tracks of the selection) + linked sound; overlays, sound effects and the song keep their place
+    const own = trackId ? [trackId] : [...new Set(sel().map((c) => c.trackId))]; const vt = p.tracks.filter((t) => t.kind === 'video');
+    const main = vt.find((t) => p.clips.some((c) => c.trackId === t.id)) || p.tracks.find((t) => p.clips.some((c) => c.trackId === t.id));
+    for (const id of own.length ? own : [main?.id]) { const t = p.tracks.find((x) => x.id === id); if (t && !t.locked) rippleTrack(p, t.id); }
+    dropBrokenTransitions(p);
+  }) },
   { id: 'liftRange', name: { de: 'In/Out herausheben', en: 'Lift in/out' }, cat: 'edit', key: ';', run: () => { const p = store.p; if (p.inPoint == null || p.outPoint == null) throw new Error('In/Out fehlt'); store.edit('Herausheben', (pp) => { for (const t of pp.tracks) if (!t.locked) clearRange(pp, t.id, pp.inPoint, pp.outPoint); }); } },
   { id: 'extractRange', name: { de: 'In/Out extrahieren (Ripple)', en: 'Extract in/out' }, cat: 'edit', key: "'", run: () => { const p = store.p; if (p.inPoint == null || p.outPoint == null) throw new Error('In/Out fehlt'); store.edit('Extrahieren', (pp) => { rippleDeleteRange(pp, pp.inPoint, pp.outPoint); pp.outPoint = null; }); } },
 
@@ -142,16 +135,25 @@ registerCommands([
     const c = sel().find((x) => x.type === 'video' && x.start <= t && clipEnd(x) > t) || store.p.clips.find((x) => x.type === 'video' && x.start <= t && clipEnd(x) > t);
     if (!c) throw new Error(L('Kein Videoclip am Playhead', 'No video clip at playhead'));
     store.edit('Standbild', (p) => {
-      const src = sourceTime(c, t - c.start); const fd = 2;
-      splitAt(p, t, new Set([c.id, ...store.linked(c).map((l) => l.id)]));
-      for (const o of p.clips) if ((o.trackId === c.trackId || (c.linkId && o.linkId === c.linkId)) && o.start >= t - 1e-4 && o.id !== c.id) o.start += fd;
-      const f = newClip({ ...deepClone(c), id: uid('clp'), start: t, dur: fd, in: src, freeze: true, linkId: null, ramp: null, speed: 1, reverse: false, name: c.name + ' (Standbild)' });
-      p.clips.push(f); store.select([f.id]);
+      const lt = t - c.start, src = sourceTime(c, lt), fd = 2;
+      const still = (o) => { for (const k of Object.keys(o)) if (isKf(o[k])) o[k] = evalParam(o[k], lt); return o; }; // animated values stand still as well
+      const look = deepClone(c); still(look.transform); look.effects.forEach((x) => { x.id = uid('fx'); still(x.params); }); if (isKf(look.volume)) look.volume = evalParam(look.volume, lt);
+      const right = splitAt(p, t, new Set([c.id, ...store.linked(c).map((l) => l.id)])); // empty when the playhead stands on the clip's first frame → the still goes in front
+      const later = new Set(p.clips.filter((o) => o.trackId === c.trackId && o.start >= t - 1e-4 && (o.id !== c.id || !right.length)).map((o) => o.id));
+      const links = new Set(p.clips.filter((o) => later.has(o.id) && o.linkId).map((o) => o.linkId));
+      for (const o of p.clips) if (later.has(o.id) || (o.linkId && links.has(o.linkId))) o.start += fd; // the linked sound of every later clip moves along
+      const f = newClip({ ...look, id: uid('clp'), start: t, dur: fd, in: src, freeze: true, linkId: null, ramp: null, speed: 1, reverse: false, tIn: null, tOut: null, fadeIn: 0, fadeOut: 0, name: c.name + ' (Standbild)' });
+      p.clips.push(f);
+      if (!right.length) p.transitions.forEach((tr) => { if (tr.b === c.id) tr.b = f.id; });
+      dropBrokenTransitions(p); store.select([f.id]);
     });
   } },
   { id: 'link', name: { de: 'Clips verknüpfen', en: 'Link clips' }, cat: 'clip', key: 'Ctrl+Shift+L', run: () => { const s = needSel(); const id = uid('lnk'); store.edit('Verknüpfen', () => s.forEach((c) => (c.linkId = id))); } },
   { id: 'unlink', name: { de: 'Verknüpfung lösen / Audio trennen', en: 'Unlink / detach audio' }, cat: 'clip', key: 'Ctrl+Shift+U', run: () => { const s = needSel(); store.edit('Lösen', () => s.flatMap((c) => [c, ...store.linked(c)]).forEach((c) => (c.linkId = null))); } },
-  { id: 'toggleClipEnabled', name: { de: 'Clip (de)aktivieren', en: 'Enable/disable clip' }, cat: 'clip', key: 'Shift+E', run: () => { const s = needSel(); store.edit('Aktivieren', () => s.forEach((c) => (c.muted = !c.muted))); } },
+  { id: 'toggleClipEnabled', name: { de: 'Clip (de)aktivieren', en: 'Enable/disable clip' }, cat: 'clip', key: 'Shift+E', run: () => { // off = neither seen nor heard (the picture and its linked sound together)
+    const s = needSel(), all = [...new Set(s.flatMap((c) => [c, ...store.linked(c)]))], isOff = (c) => !!c.off || (c.type === 'audio' && c.muted), on = isOff(s[0]);
+    store.edit(on ? 'Clip aktivieren' : 'Clip deaktivieren', () => all.forEach((c) => { c.off = !on; if (on && c.type === 'audio') c.muted = false; }));
+  } },
   { id: 'fadeInOut', name: { de: 'Ein-/Ausblenden (0,5s)', en: 'Fade in/out (0.5s)' }, cat: 'clip', run: ({ dur = 0.5 } = {}) => { const s = needSel(); store.edit('Fade', () => s.forEach((c) => { c.fadeIn = Math.min(dur, c.dur / 2); c.fadeOut = Math.min(dur, c.dur / 2); })); } },
   { id: 'fillFrame', name: { de: 'Bild füllen (Crop)', en: 'Fill frame' }, cat: 'clip', run: () => { const s = needSel(); store.edit('Füllen', () => s.forEach((c) => { const m = store.media(c.mediaId); if (!m || !m.width) return; const P = store.p.settings; const fit = Math.min(P.width / m.width, P.height / m.height); const fill = Math.max(P.width / m.width, P.height / m.height); c.transform.scale = fill / fit; })); } },
   { id: 'fitFrame', name: { de: 'Bild einpassen', en: 'Fit frame' }, cat: 'clip', run: () => { const s = needSel(); store.edit('Einpassen', () => s.forEach((c) => { c.transform.scale = 1; c.transform.x = 0; c.transform.y = 0; })); } },
@@ -163,7 +165,7 @@ registerCommands([
     Object.assign(c.transform, transform); if (c.text) Object.assign(c.text, text); Object.assign(c.audio, audio); if (solid) c.solid = Object.assign(c.solid || {}, solid);
     return c.id;
   }) },
-  { id: 'createProxy', name: { de: 'Proxy erstellen', en: 'Create proxy' }, cat: 'clip', run: () => { const ms = new Set(sel().map((c) => c.mediaId).filter(Boolean)); for (const id of ms) { const m = store.media(id); if (m?.type === 'video') createProxy(m); } } },
+  { id: 'createProxy', name: { de: 'Proxy erstellen', en: 'Create proxy' }, cat: 'clip', run: () => { const ms = new Set(sel().map((c) => c.mediaId).filter(Boolean)); for (const id of ms) { const m = store.media(id); if (m?.type === 'video') createProxy(m, { again: true }); } } },
 
   // ---------------------------------------------------------------- effects / transitions / presets
   { id: 'applyEffect', name: { de: 'Effekt anwenden', en: 'Apply effect' }, cat: 'fx', args: '{ type, params?, clipIds? }', run: ({ type, params, clipIds }) => {
@@ -233,9 +235,22 @@ registerCommands([
   } },
   { id: 'introFadeBlack', name: { de: 'Start: aus Schwarz', en: 'Intro: from black' }, cat: 'fx', run: () => run('setClipTransition', { edge: 'in', type: 'dipblack', dur: 0.8 }) },
   { id: 'outroFadeBlack', name: { de: 'Ende: zu Schwarz', en: 'Outro: to black' }, cat: 'fx', run: () => run('setClipTransition', { edge: 'out', type: 'dipblack', dur: 0.8 }) },
-  { id: 'transitionsAll', name: { de: 'Übergang auf alle Schnitte', en: 'Transition on all cuts' }, cat: 'fx', args: '{ type? }', run: ({ type = 'dissolve', dur } = {}) => store.edit('Übergänge', (p) => {
-    for (const tr of p.tracks.filter((t) => t.kind === 'video')) { const cs = p.clips.filter((c) => c.trackId === tr.id).sort((a, b) => a.start - b.start); for (let i = 0; i < cs.length - 1; i++) if (Math.abs(cs[i + 1].start - clipEnd(cs[i])) < 1.5 / store.fps && !p.transitions.some((t) => t.a === cs[i].id)) p.transitions.push({ id: uid('tr'), a: cs[i].id, b: cs[i + 1].id, type, dur: Math.min(dur || settings.defaultTransitionDur, cs[i].dur, cs[i + 1].dur), params: { intensity: 1, dir: 0 } }); }
-  }) },
+  { id: 'transitionsAll', name: { de: 'Übergang auf alle Schnitte', en: 'Transition on all cuts' }, cat: 'fx', args: '{ type?, dur? }', run: ({ type = settings.defaultTransition || 'dissolve', dur } = {}) => {
+    const d = TRANSITIONS[type]; if (!d) throw new Error('Unbekannter Übergang ' + type);
+    if (d.wipp) return run('wippAll', { version: d.wipp, skipOutro: false, useInOut: false });
+    if (d.custom) throw new Error(L('Dieser Übergang braucht pro Schnitt eine eigene Einrichtung', 'This transition needs its own setup per cut'));
+    let n = 0;
+    store.edit('Übergänge', (p) => {
+      for (const tr of p.tracks.filter((t) => t.kind === 'video' && !t.locked)) {
+        const cs = p.clips.filter((c) => c.trackId === tr.id).sort((a, b) => a.start - b.start);
+        for (let i = 0; i < cs.length - 1; i++) {
+          if (Math.abs(cs[i + 1].start - clipEnd(cs[i])) >= 1.5 / store.fps || p.transitions.some((t) => t.a === cs[i].id)) continue;
+          p.transitions.push({ id: uid('tr'), a: cs[i].id, b: cs[i + 1].id, type, overlap: false, dur: Math.min(dur || settings.defaultTransitionDur, cs[i].dur, cs[i + 1].dur), params: { intensity: 1, dir: 0 } }); n++;
+        }
+      }
+    });
+    return n;
+  } },
   { id: 'applyPreset', name: { de: 'Preset anwenden', en: 'Apply preset' }, cat: 'fx', args: '{ id }', run: ({ id }) => {
     const pr = [...BUILTIN_PRESETS, ...Object.values(userPresets).flat()].find((x) => x.id === id);
     if (!pr) throw new Error('Preset nicht gefunden');
@@ -330,7 +345,7 @@ registerCommands([
     store.edit('Snapshot', (p) => { const tr = freeVideoTrack(p, store.time, store.time + 3, 1); const cs = pm(p, m, frame(store.time), { videoTrackId: tr.id }); store.select(cs.map((c) => c.id)); });
   } },
   { id: 'addMarker', name: { de: 'Marker setzen', en: 'Add marker' }, cat: 'insert', key: 'M', args: '{ t?, name?, color? }', run: ({ t, name = '', color = '#ffb547' } = {}) => store.edit('Marker', (p) => { p.markers.push({ id: uid('mk'), t: frame(t ?? store.time), name, color }); }) },
-  { id: 'clearMarkers', name: { de: 'Alle Marker löschen', en: 'Clear markers' }, cat: 'insert', run: () => store.edit('Marker', (p) => { p.markers = []; }) },
+  { id: 'clearMarkers', name: { de: 'Alle Marker löschen', en: 'Clear markers' }, cat: 'insert', run: () => store.edit('Marker', (p) => { p.markers = p.markers.filter((m) => m.feedback); }) }, // spoken remarks have their own list
   { id: 'addVideoTrack', name: { de: 'Videospur hinzufügen', en: 'Add video track' }, cat: 'insert', run: () => store.edit('Spur', (p) => { const vt = p.tracks.filter((t) => t.kind === 'video'); const i = p.tracks.indexOf(vt[vt.length - 1]); p.tracks.splice(i + 1, 0, newTrack(p, 'video')); }) },
   { id: 'addAudioTrack', name: { de: 'Audiospur hinzufügen', en: 'Add audio track' }, cat: 'insert', run: () => store.edit('Spur', (p) => { p.tracks.push(newTrack(p, 'audio')); }) },
 
@@ -352,24 +367,72 @@ registerCommands([
 ]);
 
 function editPoints() {
-  const s = new Set([0]); for (const c of store.p.clips) { s.add(c.start); s.add(clipEnd(c)); } for (const m of store.p.markers) s.add(m.t);
+  const s = new Set([0]); for (const c of store.p.clips) { s.add(c.start); s.add(clipEnd(c)); } for (const m of store.p.markers) if (!m.feedback) s.add(m.t);
   return [...s].sort((a, b) => a - b);
 }
 function trimToPlayhead(side) {
-  const t = frame(store.time);
-  const targets = selOrUnderPlayhead().filter((c) => c.start < t && clipEnd(c) > t);
+  const t = frame(store.time), P = store.p; const inside = (c) => c.start < t - 1e-4 && clipEnd(c) > t + 1e-4;
+  const mainId = P.tracks.find((x) => x.kind === 'video')?.id;
+  let targets = sel().filter(inside);
+  if (!sel().length) {
+    // nothing selected: the clip on the main track and its own sound (else the top-most picture, else sound).
+    // A song, a loose effect or a text above is never trimmed along
+    const u = P.clips.filter((c) => inside(c) && !store.track(c.trackId)?.locked), vt = P.tracks.filter((x) => x.kind === 'video').reverse();
+    const c = u.find((x) => x.trackId === mainId) || vt.map((tr) => u.find((x) => x.trackId === tr.id)).find(Boolean) || u[0];
+    targets = c ? [c, ...store.linked(c).filter(inside)] : [];
+  }
   if (!targets.length) return;
+  const back = (targets.find((c) => c.type !== 'audio') || targets[0]).start;
+  // the magnet closes the hole on the main track only; clips above keep their place in time
+  const rip = (c) => settings.magnet && (c.trackId === mainId || (c.type === 'audio' && store.linked(c).some((l) => l.trackId === mainId && targets.includes(l))));
+  const rippled = targets.some(rip);
   store.edit('Trimmen', (p) => {
+    const trs = p.transitions.slice(); // trimming drops the transition at the cut before the neighbours have moved up
     for (const c of targets) {
-      if (side === 'start') { const d = t - c.start; trimClipStart(p, c, d); if (settings.magnet) { for (const o of p.clips) if (o.trackId === c.trackId && o.start >= clipEnd(c) - 1e-4) o.start -= d; c.start -= d; } }
-      else trimClipEnd(p, c, t - c.start);
+      if (side === 'end') { trimClipEnd(p, c, t - c.start); continue; }
+      const d = t - c.start, pull = rip(c); trimClipStart(p, c, d);
+      if (pull && c.type !== 'audio') for (const o of p.clips) if (o.trackId === c.trackId && o.id !== c.id && o.start >= clipEnd(c) - 1e-4) moveWithSound(p, o, -d, targets);
+      if (pull) c.start -= d;
     }
-    if (settings.magnet) rippleTrack(p, p.tracks.find((x) => x.kind === 'video').id);
+    p.transitions = trs;
+    if (rippled) rippleTrack(p, mainId);
     dropBrokenTransitions(p);
   });
-  if (side === 'start' && settings.magnet) engine.seek(targets[0].start);
+  if (side === 'start' && rippled) engine.seek(back);
 }
-function nudge(n) { const s = needSel(); store.edit('Verschieben', () => s.forEach((c) => (c.start = Math.max(0, c.start + n / store.fps)))); }
+// a clip and the sound linked to it move by the same amount (clips in `skip` are handled by the caller)
+function moveWithSound(p, c, d, skip = []) { c.start += d; if (c.linkId) for (const l of p.clips) if (l.id !== c.id && l.linkId === c.linkId && !skip.includes(l)) l.start += d; }
+// put a clip on its track: pictures overwrite, sound moves to a free track instead of cutting other sound (songs stay whole)
+function landOn(p, c) { if (c.type === 'audio') c.trackId = audioSpot(p, c.trackId, c.start, clipEnd(c)); else clearRange(p, c.trackId, c.start, clipEnd(c)); }
+// after clips were removed: everything behind the hole moves up. A hole counts once per track, linked sound follows its picture,
+// other tracks move along only when nothing on them plays through the hole (song)
+function closeHoles(p, removed) {
+  const E = 1e-4, locked = new Set(p.tracks.filter((t) => t.locked).map((t) => t.id)); const holes = new Map();
+  for (const tid of new Set(removed.map((r) => r.trackId))) {
+    let list = removed.filter((r) => r.trackId === tid).map((r) => [r.a, r.b]).sort((x, y) => x[0] - y[0]);
+    const un = []; for (const [a, b] of list) { const l = un[un.length - 1]; if (l && a <= l[1] + E) l[1] = Math.max(l[1], b); else un.push([a, b]); }
+    for (const c of p.clips) if (c.trackId === tid) for (let i = un.length - 1; i >= 0; i--) { const [a, b] = un[i], s = c.start, e = clipEnd(c); if (e <= a + E || s >= b - E) continue; un.splice(i, 1, ...(s > a + E ? [[a, s]] : []), ...(e < b - E ? [[e, b]] : [])); } // fused neighbours reach into the hole
+    holes.set(tid, un);
+  }
+  const before = (list, t) => list.filter((h) => h[1] <= t + E).reduce((m, h) => m + h[1] - h[0], 0);
+  const lead = holes.get(removed.find((r) => !r.sound)?.trackId) || [...holes.values()][0] || [];
+  const shift = new Map();
+  for (const c of p.clips) if (holes.has(c.trackId) && !locked.has(c.trackId)) { const d = before(holes.get(c.trackId), c.start); if (d > E) shift.set(c.id, d); }
+  for (const c of p.clips) if (c.type !== 'audio' && c.linkId && holes.has(c.trackId)) for (const l of p.clips) if (l.id !== c.id && l.linkId === c.linkId) { if (shift.has(c.id)) shift.set(l.id, shift.get(c.id)); else shift.delete(l.id); }
+  const rest = p.clips.filter((c) => !holes.has(c.trackId) && !shift.has(c.id) && !locked.has(c.trackId) && !(c.linkId && p.clips.some((o) => o.linkId === c.linkId && holes.has(o.trackId))));
+  const through = rest.some((c) => lead.some((h) => c.start < h[1] - E && clipEnd(c) > h[0] + E));
+  if (!through) for (const c of rest) { const d = before(lead, c.start); if (d > E) shift.set(c.id, d); }
+  for (const c of p.clips) if (shift.has(c.id)) c.start -= shift.get(c.id);
+}
+function nudge(n) {
+  const s = needSel(), ids = new Set(s.map((c) => c.id)); let d = n / store.fps;
+  for (const c of s) { // up to the neighbour, never into it
+    if (d < 0) d = Math.max(d, -c.start);
+    for (const o of store.p.clips) { if (ids.has(o.id) || o.trackId !== c.trackId) continue; if (d > 0 && o.start >= clipEnd(c) - 1e-4) d = Math.min(d, o.start - clipEnd(c)); if (d < 0 && clipEnd(o) <= c.start + 1e-4) d = Math.max(d, clipEnd(o) - c.start); }
+  }
+  if (Math.abs(d) < 1e-6) return;
+  store.edit('Verschieben', (p) => { s.forEach((c) => (c.start += d)); dropBrokenTransitions(p); });
+}
 function moveTrack(dir) {
   const s = needSel();
   store.edit('Spur wechseln', (p) => {
@@ -379,6 +442,8 @@ function moveTrack(dir) {
       const i = list.findIndex((t) => t.id === c.trackId) + (kind === 'video' ? dir : -dir);
       if (i < 0) continue;
       if (i >= list.length) { const nt = newTrack(p, kind); if (kind === 'video') p.tracks.splice(p.tracks.indexOf(list[list.length - 1]) + 1, 0, nt); else p.tracks.push(nt); c.trackId = nt.id; }
+      else if (list[i].locked) continue;
+      else if (kind === 'audio') c.trackId = audioSpot(p, list[i].id, c.start, clipEnd(c), new Set([c.id]));
       else { clearRange(p, list[i].id, c.start, clipEnd(c), new Set([c.id])); c.trackId = list[i].id; }
     }
     dropBrokenTransitions(p);
@@ -397,7 +462,9 @@ function fixOverlaps(p, changed) {
     } else if (settings.magnet && p.tracks.find((t) => t.kind === 'video')?.id === c.trackId) rippleTrack(p, c.trackId);
   }
   // keep linked audio aligned to video length
-  for (const c of changed) for (const l of store.linked(c)) { if (l.speed !== c.speed || JSON.stringify(l.ramp) !== JSON.stringify(c.ramp)) { l.speed = c.speed; l.ramp = deepClone(c.ramp); l.dur = c.dur; l.start = c.start; } }
+  for (const c of changed) for (const l of store.linked(c)) { if (l.speed !== c.speed || JSON.stringify(l.ramp) !== JSON.stringify(c.ramp)) { const off = l.start - c.start;
+    if (Math.abs(off) > 1.5 / store.fps && !c.ramp && !l.ramp) { const f = (l.speed || 1) / (c.speed || 1); setClipSpeed(p, l, c.speed); l.start = Math.max(0, c.start + off * f); continue; } // sound that starts earlier/later than its picture keeps its offset
+    l.speed = c.speed; l.ramp = deepClone(c.ramp); l.dur = c.dur; l.start = c.start; } }
   dropBrokenTransitions(p);
 }
 export { fixOverlaps };

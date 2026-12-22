@@ -1,6 +1,7 @@
 // Menubar, command palette, keyboard handling, shortcut editor, macros, settings, workspaces, help.
 import { commands, run, keyOf, setKey, resetKeys, commandForEvent, comboFromEvent, rebuildKeymap, registerCommands, registerCommand } from '../core/commands.js';
-import { el, $, $$, bus, uid } from '../core/util.js';
+import { el, $, $$, bus, uid, fmtBytes } from '../core/util.js';
+import { clearCache, cacheSize } from '../core/media.js';
 import { L, N, setLang } from '../core/i18n.js';
 import { settings, setSetting, saveSettings, paths } from '../core/settings.js';
 import { contextMenu, closeMenu, modal, toast, promptBox } from './dialogs.js';
@@ -18,19 +19,19 @@ const item = (id, extra = {}) => { const c = commands.get(id); return c ? { labe
 function menuDefs() {
   return [
     [L('Datei', 'File'), () => [item('home'), item('newProject'), item('openProject'), item('photoMode'), item('photoFromFrame'), { label: L('Zuletzt geöffnet', 'Recent'), sub: settings.recent.length ? settings.recent.map((f) => ({ label: path.basename(f), action: () => run('openProject', { file: f }) })) : [{ label: '—', disabled: true }] }, '-', item('saveProject'), item('saveProjectAs'), item('packageProject'), item('exportProjectJson'), item('importProjectFile'), '-',
-      { label: L('Medien importieren…', 'Import media…'), key: keyOf('importMedia'), action: () => importDialog() }, item('importSrt'), item('exportSrt'), '-', item('export'), item('exportStill'), item('exportQueue'), item('brandKits'), '-', item('newSequence'), item('duplicateSequence'), item('verticalVersion'), item('saveTemplate'), item('applyTemplate'), '-', item('openVeloxFolder'), item('openSettings'), { label: L('Beenden', 'Quit'), action: () => ipcRenderer.send('win:close') }]],
+      { label: L('Medien importieren…', 'Import media…'), key: keyOf('importMedia'), action: () => importDialog() }, item('importSrt'), item('exportSrt'), '-', item('openEditCheck'), item('openFeedback'), item('export'), item('exportStill'), item('exportQueue'), item('brandKits'), '-', item('newSequence'), item('duplicateSequence'), item('verticalVersion'), item('saveTemplate'), item('applyTemplate'), '-', item('openVeloxFolder'), item('openSettings'), { label: L('Beenden', 'Quit'), action: () => ipcRenderer.send('win:close') }]],
     [L('Bearbeiten', 'Edit'), () => [item('undo'), item('redo'), '-', item('cut'), item('copy'), item('paste'), item('duplicate'), item('delete'), item('rippleDelete'), '-', item('selectAll'), item('selectForward'), item('deselect'), '-', item('copyEffects'), item('pasteEffects'), '-', item('closeGaps'), item('liftRange'), item('extractRange')]],
     [L('Clip', 'Clip'), () => [item('split'), item('splitAll'), item('trimStart'), item('trimEnd'), '-',
       { label: L('Geschwindigkeit', 'Speed'), sub: [0.25, 0.5, 1, 2, 4].map((s) => ({ label: s + 'x', action: () => run('setSpeed', { speed: s }).catch(() => {}) })) },
       { label: 'Velocity', sub: Object.entries(VELOCITY_PRESETS).map(([k, v]) => ({ label: v.name, action: () => run('velocityPreset', { preset: k }).catch(() => {}) })) },
       item('reverse'), item('freezeFrame'), item('jumpCutBlock'), '-', item('link'), item('unlink'), item('toggleClipEnabled'), item('fadeInOut'), '-', item('fillFrame'), item('fitFrame'), item('resetTransform'), item('graphEditor'), item('makeCompound'), item('makeMulticam'), { label: L('Bild-im-Bild', 'Picture-in-picture'), sub: ['pip:tl', 'pip:tr', 'pip:bl', 'pip:br', 'pip:c'].map((id) => item(id)) }, item('splitScreen2'), item('snapshotToTimeline'), '-', item('nudgeLeft'), item('nudgeRight'), item('moveUp'), item('moveDown'), item('createProxy')]],
     [L('Timeline', 'Timeline'), () => [item('togglePlay'), item('goStart'), item('goEnd'), item('prevEdit'), item('nextEdit'), '-', item('markIn'), item('markOut'), item('markClip'), item('clearInOut'), item('toggleLoop'), '-', item('renderPreview'), item('toggleRenderCacheAuto'), item('clearRenderCache'), '-', item('addMarker'), item('clearMarkers'), '-', item('addVideoTrack'), item('addAudioTrack'), '-', item('toolSelect'), item('toolRazor'), item('toggleSnap'), item('toggleMagnet'), item('toggleLinkedSel'), '-', item('zoomIn'), item('zoomOut'), item('zoomFit')]],
-    [L('Einfügen', 'Insert'), () => [item('addText'), item('addShape'), { label: L('Sticker', 'Sticker'), sub: ['🔥', '💯', '😂', '💥', '⭐', '❤️', '🚨', '🏆'].map((e) => ({ label: e, action: () => run('addSticker', { emoji: e }) })) }, { label: L('Overlay', 'Overlay'), sub: ['rain', 'snowfall', 'fire', 'smoke', 'lightning', 'sparks', 'scratches', 'lightleak', 'bokehoverlay', 'timestamp'].map((t) => ({ label: N(EFFECTS[t]?.name), action: () => run('addOverlay', { type: t }) })) }, item('addParticles'), item('addCamera'), item('parallaxLayers'), item('addSolid'), item('addAdjustment'), item('addTransition'), item('transitionsAll'), '-',
+    [L('Einfügen', 'Insert'), () => [item('openShots'), '-', item('addText'), item('addShape'), { label: L('Sticker', 'Sticker'), sub: ['🔥', '💯', '😂', '💥', '⭐', '❤️', '🚨', '🏆'].map((e) => ({ label: e, action: () => run('addSticker', { emoji: e }) })) }, { label: L('Overlay', 'Overlay'), sub: ['rain', 'snowfall', 'fire', 'smoke', 'lightning', 'sparks', 'scratches', 'lightleak', 'bokehoverlay', 'timestamp'].map((t) => ({ label: N(EFFECTS[t]?.name), action: () => run('addOverlay', { type: t }) })) }, item('addParticles'), item('addCamera'), item('parallaxLayers'), item('addSolid'), item('addAdjustment'), item('addTransition'), item('transitionsAll'), '-',
       { label: L('Effekt', 'Effect'), sub: Object.values(EFFECTS).map((d) => ({ label: N(d.name), action: () => run('applyEffect', { type: d.id }).catch(() => {}) })) },
       { label: L('Übergang', 'Transition'), sub: Object.values(TRANSITIONS).map((d) => ({ label: N(d.name), action: () => run('addTransition', { type: d.id }).catch(() => {}) })) }]],
     [L('KI', 'AI'), () => [item('neuralRender'), item('dlss5'), item('beatCutDialog'), item('remixDialog'), item('shotsDialog'), item('autoZoomDialog'), item('aiStemsDialog'), item('autoEditDialog'), '-', item('aiSceneDetect'), item('aiRemoveSilence'), item('aiBeats'), item('aiCutToBeats'), item('aiHighlights'), '-', item('aiSubtitles'), item('translateCaptionsDialog'), item('textEditDialog'), item('aiTTS'), item('aiEnhanceAudio'), '-', item('aiRotoDialog'), item('censorFacesDialog'), item('censorObject'), item('aiTrack'), item('aiStabilize'), item('aiReframe'), item('aiAutoKey'), item('smartCut'), item('colorMatch'), '-', { label: L('Neuronale KI', 'Neural AI'), sub: ['aiDetail', 'aiUpscale', 'aiUpscale4', 'aiFaceRestore', 'aiRemoveBg', 'aiRemoveBgFast', 'aiSlowmo2', 'aiSlowmo', 'aiSlowmo8', 'aiSmoothFps', 'aiVoiceIsolate', 'aiModels'].map((id) => item(id)).filter(Boolean) }, '-',
       { label: 'VELOX Realism', sub: BUILTIN_PRESETS.filter((p) => p.kind === 'realism').map((p) => ({ label: p.name, action: () => run('applyPreset', { id: p.id }).catch(() => {}) })) }, '-', item('showApiInfo')]],
-    ['Audio', () => [item('beatCutDialog'), item('remixDialog'), item('autoZoomDialog'), item('clearBeatMarkers'), item('aiStemsDialog'), item('copyCredits'), '-', item('audioMixer'), item('voiceover'), item('tapBeat'), '-', item('aiVoiceIsolate'), item('aiEnhanceAudio'), item('aiRemoveSilence'), item('aiBeats'), item('aiTTS')]],
+    ['Audio', () => [item('openSongSwap'), item('beatCutDialog'), item('remixDialog'), item('autoZoomDialog'), item('clearBeatMarkers'), item('aiStemsDialog'), item('copyCredits'), '-', item('audioMixer'), item('voiceover'), item('tapBeat'), '-', item('aiVoiceIsolate'), item('aiEnhanceAudio'), item('aiRemoveSilence'), item('aiBeats'), item('aiTTS')]],
     [L('Ansicht', 'View'), () => [item('wsEdit'), item('wsColor'), item('wsAudio'), item('wsEffects'), item('wsSimple'), '-', item('modeSimple'), item('modePro'), item('modeExpert'), '-', item('theme'), item('toggleFullscreen'), item('commandPalette'), item('devtools')]],
     [L('Hilfe', 'Help'), () => [item('tutorial'), item('bugReport'), item('checkUpdates'), item('installUpdate'), item('shortcuts'), item('showApiInfo'), item('about')]],
   ];
@@ -65,7 +66,7 @@ export function initMenus() {
   $('#lang-select').value = settings.lang;
   $('#lang-select').onchange = (e) => setLang(e.target.value);
   $$('.win-buttons button').forEach((b) => (b.onclick = () => ipcRenderer.send('win:' + b.dataset.win)));
-  $('#btn-export-top').onclick = () => run('export');
+  $('#btn-export-top').onclick = () => run('export'); $('#btn-check-top').onclick = () => run('openEditCheck'); $('#btn-feedback-top').onclick = () => run('openFeedback');
   $$('#transport [data-act]').forEach((b) => (b.onclick = () => run(b.dataset.act)));
   // keyboard
   window.addEventListener('keydown', onKey, true);
@@ -203,6 +204,12 @@ function settingsDialog() {
   const numI = (k, label, min, max) => { const i = el('input', { type: 'number', value: settings[k], min, max }); i.onchange = () => setSetting(k, +i.value); i.addEventListener('keydown', (e) => e.stopPropagation()); return [el('label', {}, label), i]; };
   const proxyH = el('select', {}, ...[360, 540, 720, 1080].map((h) => el('option', { value: h }, h + 'p'))); proxyH.value = settings.proxyHeight; proxyH.onchange = () => setSetting('proxyHeight', +proxyH.value);
   const useProxy = el('input', { type: 'checkbox', checked: settings.useProxies !== false }); useProxy.onchange = () => { setSetting('useProxies', useProxy.checked); bus.emit('changed', 'proxy'); };
+  const cacheBtn = el('button', { class: 'btn small danger', onclick: async () => {
+    cacheBtn.disabled = true; const r = await clearCache(); cacheBtn.disabled = false; label();
+    toast(L(`${fmtBytes(r.freed)} frei gemacht${r.left ? ` (${fmtBytes(r.left)} noch in Benutzung)` : ''} – Proxys baut VELOX bei Bedarf neu`, `${fmtBytes(r.freed)} freed`), 'ok', 6000);
+  } });
+  const label = () => { cacheBtn.textContent = L('Proxies & Temp löschen', 'Delete proxies & temp') + ` (${fmtBytes(cacheSize())})`; };
+  label();
   modal({ title: L('Einstellungen', 'Settings'), width: 600, body: el('div', { class: 'form' },
     ...numI('autosaveSec', L('Auto-Speichern (s)', 'Autosave (s)'), 15, 3600),
     ...numI('defaultStillDur', L('Bild-Dauer (s)', 'Still duration (s)'), 1, 60),
@@ -215,7 +222,7 @@ function settingsDialog() {
     ...chk('showWaveforms', L('Wellenformen zeigen', 'Show waveforms')),
     ...chk('showFilmstrip', L('Filmstreifen zeigen', 'Show filmstrips')),
     el('label', {}, L('Cache-Ordner', 'Cache folder')), el('button', { class: 'btn small', onclick: () => ipcRenderer.invoke('shell:open', path.join(paths.userData, 'cache')) }, L('Öffnen', 'Open')),
-    el('label', {}, L('Cache leeren', 'Clear cache')), el('button', { class: 'btn small danger', onclick: () => { const fs = require('fs'); for (const sub of ['proxies', 'reversed', 'tmp']) fs.rmSync(path.join(paths.userData, 'cache', sub), { recursive: true, force: true }); toast(L('Cache geleert', 'Cache cleared'), 'ok'); } }, L('Proxies & Temp löschen', 'Delete proxies & temp'))),
+    el('label', {}, L('Cache leeren', 'Clear cache')), cacheBtn),
     buttons: [{ label: 'OK', cls: 'primary', value: true }] });
 }
 
@@ -256,8 +263,8 @@ export function registerDynamicCommands() {
   for (const p of BUILTIN_PRESETS) registerCommand({ id: 'preset:' + p.id, name: { de: 'Preset: ' + p.name, en: 'Preset: ' + p.name }, cat: 'presets', run: () => run('applyPreset', { id: p.id }) });
   for (const [k, v] of Object.entries(VELOCITY_PRESETS)) registerCommand({ id: 'vel:' + k, name: { de: 'Velocity: ' + v.name, en: 'Velocity: ' + v.name }, cat: 'velocity', run: () => run('velocityPreset', { preset: k }) });
   [0.25, 0.5, 2, 4].forEach((s) => registerCommand({ id: 'speed:' + s, name: { de: `Tempo ${s}x`, en: `Speed ${s}x` }, cat: 'clip', run: () => run('setSpeed', { speed: s }) }));
-  // sensible defaults for quick-access
-  const defaults = { 'tr:dissolve': 'Ctrl+Shift+D', 'tr:flash': 'Ctrl+Shift+F', 'tr:zoomin': 'Ctrl+Shift+I', 'tr:whippan': 'Ctrl+Shift+W', 'tr:glitch': 'Ctrl+Shift+G', 'fx:shake': 'Alt+S', 'fx:glow': 'Alt+G', 'fx:motionblur': 'Alt+M', 'fx:realism': 'Alt+R', 'fx:rgbsplit': 'Alt+C', 'vel:montage': 'Alt+V', 'speed:0.5': 'Alt+-', 'speed:2': 'Alt+Plus' };
+  // sensible defaults for quick-access (never a key of a named command: Ctrl+Shift+W = Wipp, Ctrl+Shift+F = still to timeline)
+  const defaults = { 'tr:dissolve': 'Ctrl+Shift+D', 'tr:zoomin': 'Ctrl+Shift+I', 'tr:glitch': 'Ctrl+Shift+G', 'fx:shake': 'Alt+S', 'fx:glow': 'Alt+G', 'fx:motionblur': 'Alt+M', 'fx:realism': 'Alt+R', 'fx:rgbsplit': 'Alt+C', 'vel:montage': 'Alt+V', 'speed:0.5': 'Alt+-', 'speed:2': 'Alt+Plus' };
   for (const [id, k] of Object.entries(defaults)) { const c = commands.get(id); if (c) c.key = k; }
   loadMacros();
   rebuildKeymap();

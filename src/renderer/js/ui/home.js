@@ -32,7 +32,7 @@ export function showHome({ closable = true } = {}) {
   };
   const name = el('input', { type: 'text', value: L('Neues Projekt', 'New project'), class: 'home-input' });
   name.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') create({ w: 1920, h: 1080, fps: 30, auto: true }); });
-  const create = (t) => { const p = newProject({ name: name.value || 'Projekt', width: t.w, height: t.h, fps: t.fps }); p.settings.autoFormat = !!t.auto; store.load(p); closeHome(); };
+  const create = async (t) => { const { confirmDiscard } = await import('../core/fileops.js'); if (!(await confirmDiscard())) return; const p = newProject({ name: name.value || 'Projekt', width: t.w, height: t.h, fps: t.fps }); p.settings.autoFormat = !!t.auto; store.load(p); closeHome(); };
   const root = el('div', { id: 'home' },
     el('div', { class: 'home-side' },
       el('div', { class: 'brand', style: { gap: '10px', marginBottom: '26px' } }, el('span', { class: 'logo', style: { width: '40px', height: '40px', fontSize: '22px' } }, 'V'), el('div', {}, el('div', { class: 'brand-name', style: { fontSize: '20px' } }, 'VELOX', el('b', {}, 'Studio')), el('div', { class: 'muted' }, 'v' + paths.version))),

@@ -96,17 +96,18 @@ async function runQueue(ui) {
   try {
     for (const j of queue) {
       if (j.status === 'fertig') continue;
-      j.status = 'läuft'; bus.emit('queue');
+      j.status = 'läuft'; bus.emit('queue'); let off = null;
       try {
         let P = j.seqId && j.seqId !== store.p.activeSeq ? { ...store.p, ...deepClone(seqData(store.p, j.seqId)) } : store.p;
         if (j.kitId) { const kit = brandKits().find((k) => k.id === j.kitId); if (kit) { await ensureKitMedia(kit); P = applyBranding(P, kit); } }
-        const off = bus.on('export:progress', (p) => { j.progress = p; bus.emit('queue'); });
+        off = bus.on('export:progress', (p) => { j.progress = p; bus.emit('queue'); });
         const out = await startExport({ ...j.opts, project: P, range: j.opts.range || [0, P.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0)] }, { silent: true });
-        off(); j.status = 'fertig'; j.progress = 1; j.out = out;
-      } catch (e) { j.status = 'Fehler: ' + e.message.slice(0, 60); }
+        j.status = 'fertig'; j.progress = 1; j.out = out;
+      } catch (e) { j.status = 'Fehler: ' + e.message.slice(0, 60); } finally { off?.(); }
       bus.emit('queue');
     }
-    toast(L('Warteschlange abgeschlossen', 'Queue finished'), 'ok', 6000);
+    const bad = queue.filter((j) => /^Fehler/.test(j.status)).length;
+    toast(bad ? L(`Warteschlange fertig – ${bad} mit Fehler`, `Queue finished – ${bad} failed`) : L('Warteschlange abgeschlossen', 'Queue finished'), bad ? 'err' : 'ok', 6000);
   } finally { queueRunning = false; }
 }
 function queueDialog() {
@@ -174,7 +175,7 @@ async function saveTemplate() {
   const vids = p.clips.filter((c) => (c.type === 'video' || c.type === 'image')).sort((a, b) => a.start - b.start);
   for (const c of vids) if (!slots.includes(c.mediaId)) slots.push(c.mediaId);
   for (const c of p.clips.filter((c) => c.type === 'audio' && !c.linkId)) if (!music.includes(c.mediaId)) music.push(c.mediaId);
-  const tpl = { name, created: Date.now(), settings: p.settings, tracks: p.tracks, transitions: p.transitions, markers: p.markers,
+  const tpl = { name, created: Date.now(), settings: p.settings, tracks: p.tracks, transitions: p.transitions, markers: p.markers.filter((m) => !m.feedback),
     clips: p.clips.map((c) => { const x = deepClone(c); if (x.mediaId) { const si = slots.indexOf(x.mediaId), mi = music.indexOf(x.mediaId); x.slot = si >= 0 ? si : null; x.musicSlot = mi >= 0 ? mi : null; if (x.slot == null && x.musicSlot == null && x.type === 'audio') { const v = vids.find((v2) => v2.linkId && v2.linkId === x.linkId); x.slot = v ? slots.indexOf(v.mediaId) : null; } x.mediaId = null; } return x; }),
     slotCount: slots.length, musicCount: music.length, slotDurations: slots.map((id) => store.media(id)?.duration || 0) };
   fs.writeFileSync(path.join(tplDir(), name.replace(/[\\/:*?"<>|]/g, '_') + '.json'), JSON.stringify(tpl));

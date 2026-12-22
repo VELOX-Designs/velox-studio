@@ -32,6 +32,8 @@ class RenderCache {
     const poke = () => { this.lastInput = performance.now(); if (this.job?.auto) this.cancel(); if (!this.playing()) this.scheduleIdle(); };
     for (const ev of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(ev, poke, { capture: true, passive: true });
   }
+  // after a GPU reset every WebGL context is gone: new preview canvas, own compositor is built again
+  resetGpu(previewCanvas) { this.cancel(); this.preview = previewCanvas; this.comp = null; this.cv = null; this.scheduleIdle(); }
   // encoder pool: WebP encoding runs in workers (off the UI thread, in parallel)
   encoder() {
     if (this.pool) return this.pool;
@@ -144,6 +146,7 @@ class RenderCache {
     const need = todo.filter((f) => { const t = f / fps; if (waiting.some((c) => t >= c.start - 0.05 && t < clipEnd(c) + 0.05)) return false; const s = this.sigAt(t, segs); return s !== 'empty' && this.frames.get(f)?.sig !== s; });
     if (!need.length) { this.job = null; return 0; }
     const { ExportProvider } = await import('../ui/exporter.js');
+    if (this.comp?.g.gl.isContextLost()) { this.comp = null; this.cv = null; }
     const cv = (this.cv ||= document.createElement('canvas'));
     const comp = (this.comp ||= new Compositor(cv, { preserve: true }));
     comp.setSize(W, H);

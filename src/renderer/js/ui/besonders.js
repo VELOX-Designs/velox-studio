@@ -254,7 +254,7 @@ function clipAtPlayhead(types = ['video', 'image']) {
 }
 export function addLightsOn({ clipId, at } = {}) {
   const c = clipId ? store.clip(clipId) : clipAtPlayhead();
-  const t0 = at ?? store.time; const mk = store.p.markers.filter((m) => m.t >= t0 - 1e-3 && m.t > c.start && m.t < clipEnd(c)).sort((x, y) => x.t - y.t)[0];
+  const t0 = at ?? store.time; const mk = store.p.markers.filter((m) => !m.feedback && m.t >= t0 - 1e-3 && m.t > c.start && m.t < clipEnd(c)).sort((x, y) => x.t - y.t)[0];
   const on = mk ? mk.t - c.start : clamp(t0 - c.start, 0, c.dur);
   let fxId;
   store.edit(L('Lichter gehen an', 'Lights switch on'), () => { const fx = { id: uid('fx'), type: 'lightson', enabled: true, params: { ...defaultParams('lightson'), on: +on.toFixed(4) }, data: { markerId: mk?.id || null } }; c.effects.push(fx); fxId = fx.id; });
@@ -388,7 +388,7 @@ export async function jumpCutBlock({ clipId, pieces = 3, blueOnly = false, wipp 
 viewer.fxExtras ||= {};
 viewer.fxExtras.lightson = (c, fx) => el('div', { class: 'row', style: { flexWrap: 'wrap' } },
   el('button', { class: 'btn small', onclick: () => store.edit('Lichter', () => { fx.params.on = +clamp(store.time - c.start, 0, c.dur).toFixed(4); fx.data = { ...(fx.data || {}), markerId: null }; }) }, '⏱ ' + L('Zeitpunkt = Playhead', 'Moment = playhead')),
-  el('button', { class: 'btn small', onclick: () => { const mk = store.p.markers.filter((m) => m.t > c.start && m.t < clipEnd(c)).sort((a, b) => Math.abs(a.t - store.time) - Math.abs(b.t - store.time))[0]; if (!mk) return toast(L('Kein Marker im Clip (M setzt einen)', 'No marker in the clip'), 'err'); store.edit('Lichter', () => { fx.data = { ...(fx.data || {}), markerId: mk.id }; fx.params.on = +(mk.t - c.start).toFixed(4); }); } }, '📍 ' + L('An nächsten Marker koppeln', 'Glue to nearest marker')),
+  el('button', { class: 'btn small', onclick: () => { const mk = store.p.markers.filter((m) => !m.feedback && m.t > c.start && m.t < clipEnd(c)).sort((a, b) => Math.abs(a.t - store.time) - Math.abs(b.t - store.time))[0]; if (!mk) return toast(L('Kein Marker im Clip (M setzt einen)', 'No marker in the clip'), 'err'); store.edit('Lichter', () => { fx.data = { ...(fx.data || {}), markerId: mk.id }; fx.params.on = +(mk.t - c.start).toFixed(4); }); } }, '📍 ' + L('An nächsten Marker koppeln', 'Glue to nearest marker')),
   el('div', { class: 'muted', style: { fontSize: '11px', width: '100%' } }, fx.data?.markerId ? L('Gekoppelt: Marker in der Timeline ziehen verschiebt den Zeitpunkt.', 'Glued: drag the marker to move the moment.') : L('Tipp: Shot mit vielen eigenen Lichtern und ruhiger Kamera; vorher im Edit nicht beleuchtet zeigen.', 'Tip: shot with many own lights and a calm camera.')));
 viewer.fxExtras.namecard = (c, fx) => el('div', { class: 'row', style: { flexWrap: 'wrap' } },
   el('button', { class: 'btn small', onclick: async () => { try { const cut = await makeCutout(c, 0, { tag: 'namecard', fill: true, dropFx: ['namecard'], title: L('Freisteller neu', 'Redo cutout') }); if (cut) store.edit('Namens-Karte', () => { fx.data = { ...(fx.data || {}), cut: cut.file, bbox: cut.bbox }; }); } catch (e) { toast(e.message, 'err'); } } }, '✂ ' + L('Freisteller neu / prüfen', 'Redo / check cutout')),

@@ -1,7 +1,7 @@
 // Preview playback engine: drives <video>/<audio> elements, keeps them in sync with the
 // timeline clock, routes audio through Web Audio (volume, pan, EQ, voice, echo, ducking) and
 // asks the compositor for a frame every animation tick.
-import { store, sourceTime, clipEnd, speedAt, evalParam } from '../core/project.js';
+import { store, sourceTime, clipEnd, speedAt, evalParam, audibleClips, sourceLength } from '../core/project.js';
 import { bus, fileUrl, clamp } from '../core/util.js';
 import { activeVisualLayers, neededClips } from '../render/compositor.js';
 import { settings } from '../core/settings.js';
@@ -29,8 +29,9 @@ class Engine {
   }
   init(compositor) {
     this.compositor = compositor;
-    bus.on('changed', () => { this.needsRender = true; this.syncAudioParams(); });
+    bus.on('changed', () => { this.needsRender = true; this._snd = null; this.syncAudioParams(); });
     bus.on('time', () => { this.needsRender = true; });
+    bus.on('cache:clear', () => { this.reversed.clear(); });
     const loop = (ts) => { this.tick(ts); requestAnimationFrame(loop); };
     requestAnimationFrame(loop);
   }
@@ -62,15 +63,16 @@ class Engine {
   revKey(clip) { const m = store.media(clip.mediaId); return `${m.id}|${clip.in.toFixed(3)}|${(clip.dur * 1).toFixed(3)}|${clip.speed}`; }
   ensureReversed(clip) {
     const m = store.media(clip.mediaId); if (!m) return null;
-    const srcLen = clip.dur * (clip.ramp ? 1 : clip.speed);
+    const srcLen = sourceLength(clip);
     const start = Math.max(0, clip.in - 0.5), len = Math.min(m.duration - start, srcLen + 1);
     const key = `${m.id}|${start.toFixed(3)}|${len.toFixed(3)}`;
     const r = this.reversed.get(key);
+    if (r === 'failed') return null; // plays by seeking instead; not again on every frame
     if (r && r !== 'pending') return { path: r, start, len };
     if (!r) {
       this.reversed.set(key, 'pending');
       makeReversed(m, start, len, { height: Math.min(720, m.height || 720) }).then((p) => { this.reversed.set(key, p); this.needsRender = true; bus.emit('toast', 'Rückwärts-Vorschau bereit'); })
-        .catch((e) => { console.warn(e); this.reversed.delete(key); });
+        .catch((e) => { console.warn(e); this.reversed.set(key, 'failed'); });
     }
     return null;
   }
@@ -143,14 +145,20 @@ class Engine {
     return { key: 'vid_' + clip.id, img: el, w: m.width || el.videoWidth, h: m.height || el.videoHeight, version: undefined };
   }
   // -------------------------------------------------------------- audio graph per clip
+  // all sounds incl. those inside nested clips; built again only when the project changed
+  sounds() {
+    if (!store.p.clips.some((c) => c.type === 'compound')) { this._snd = null; return store.p.clips.filter((c) => c.type === 'audio'); }
+    if (!this._snd || this._sndP !== store.p) { this._snd = audibleClips(store.p); this._sndP = store.p; }
+    return this._snd;
+  }
   audioClipsActive(t, lookahead = 0) {
     const tracks = store.p.tracks.filter((tr) => tr.kind === 'audio');
     const anySolo = tracks.some((tr) => tr.solo);
-    return store.p.clips.filter((c) => {
-      if (c.type !== 'audio') return false;
+    return this.sounds().filter((c) => {
+      if (!(t + lookahead >= c.start && t < clipEnd(c)) || c.muted || c.off) return false;
+      if (c._track) return !anySolo; // inside a nested clip (its own track settings are applied already)
       const tr = store.track(c.trackId);
-      if (!tr || tr.muted || (anySolo && !tr.solo) || c.muted) return false;
-      return t + lookahead >= c.start && t < clipEnd(c);
+      return !!tr && !tr.muted && !(anySolo && !tr.solo);
     });
   }
   getAudio(clip) {
@@ -210,13 +218,13 @@ class Engine {
     this.applyTrackParams(); for (const [id, a] of this.audios) { const c = store.clip(id); if (c) this.applyAudioParams(c, a); } }
   clipGain(c, lt) {
     const tr = store.track(c.trackId);
-    let g = evalParam(c.volume, lt) * Math.pow(10, (c.audio?.gainDb || 0) / 20);
+    let g = evalParam(c.volume, lt) * Math.pow(10, (c.audio?.gainDb || 0) / 20) * (c._track?.volume ?? 1);
     if (c.fadeIn > 0 && lt < c.fadeIn) g *= Math.max(0, lt / c.fadeIn);
     if (c.fadeOut > 0 && lt > c.dur - c.fadeOut) g *= Math.max(0, (c.dur - lt) / c.fadeOut);
     // ducking: lower this clip while any non-duck clip on another track with voice flag plays
     if (c.audio?.duck) {
       const t = c.start + lt;
-      const voice = store.p.clips.some((o) => o.type === 'audio' && o.id !== c.id && o.audio?.voice && t >= o.start && t < clipEnd(o) && !store.track(o.trackId)?.muted);
+      const voice = store.p.clips.some((o) => o.type === 'audio' && o.id !== c.id && o.audio?.voice && !o.off && !o.muted && t >= o.start && t < clipEnd(o) && !store.track(o.trackId)?.muted);
       if (voice) g *= 0.25;
     }
     return Math.max(0, g);
@@ -239,6 +247,7 @@ class Engine {
     bus.emit('play', false);
   }
   toggle() { this.playing ? this.pause() : this.play(); }
+  duck(on) { if (this.master) this.master.gain.setTargetAtTime(on ? 0.1 : 1, this.ac.currentTime, on ? 0.03 : 0.12); } // quieter while somebody talks into the microphone
   setRate(r) { this.rate = r; if (this.playing) { this.playStartWall = performance.now(); this.playStartT = store.time; } bus.emit('rate', r); }
   seek(t) { store.setTime(Math.max(0, t)); if (this.playing) { this.playStartWall = performance.now(); this.playStartT = store.time; } this.needsRender = true; }
   step(frames) { this.pause(); this.seek(Math.round(store.time * store.fps + frames) / store.fps); }
@@ -345,7 +354,8 @@ class Engine {
       if (!ids.has(id)) {
         if (!a.el.paused) a.el.pause();
         const c = store.clip(id);
-        if (!c) { a.el.removeAttribute('src'); try { a.nodes.pan.disconnect(); } catch {} this.audios.delete(id); }
+        // far away from the playhead: give the decoder back (long timelines with many sounds)
+        if (!c || (this.playing && (c.start > t + 20 || clipEnd(c) < t - 20))) { a.el.removeAttribute('src'); try { a.nodes.pan.disconnect(); } catch {} this.audios.delete(id); }
       }
     }
   }

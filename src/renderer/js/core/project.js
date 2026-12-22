@@ -104,6 +104,29 @@ export function sourceTime(clip, lt) {
 }
 export const clipEnd = (c) => c.start + c.dur;
 
+// every sound heard on a timeline: its audio clips + the sound inside nested (compound) clips, mapped to timeline time.
+// Nested ones carry their own track settings in `_track`. Multicam keeps its sound as a separate clip already.
+export function audibleClips(P, depth = 0) {
+  const out = P.clips.filter((c) => c.type === 'audio');
+  if (depth > 4) return out;
+  for (const cc of P.clips) {
+    if (cc.type !== 'compound' || cc.muted || cc.off || cc.reverse || cc.freeze) continue;
+    const q = (P.sequences || []).find((s) => s.id === cc.seqId); if (!q || P.tracks.find((t) => t.id === cc.trackId)?.muted) continue;
+    const sp = Math.max(0.05, avgSpeed(cc)), w0 = cc.in, w1 = cc.in + cc.dur * sp, solo = q.tracks.some((t) => t.kind === 'audio' && t.solo);
+    for (const n of audibleClips({ ...q, sequences: P.sequences, settings: P.settings }, depth + 1)) {
+      const tr = n._track || q.tracks.find((t) => t.id === n.trackId);
+      if (!tr || tr.muted || n.muted || n.off || (solo && !tr.solo) || n.start >= w1 - 1e-3 || clipEnd(n) <= w0 + 1e-3) continue;
+      const c = JSON.parse(JSON.stringify(n)), stub = { settings: P.settings, clips: [c], transitions: [] };
+      if (c.start < w0) { trimClipStart(stub, c, w0 - c.start); c.fadeIn = 0; }
+      if (clipEnd(c) > w1) { trimClipEnd(stub, c, w1 - c.start); c.fadeOut = 0; }
+      const at = cc.start + (c.start - w0) / sp;
+      if (Math.abs(sp - 1) > 1e-6) { if (c.ramp) { c.ramp.forEach((k) => (k.v *= sp)); c.dur /= sp; } else { c.speed = (c.speed || 1) * sp; c.dur /= sp; } mapKeys(c, (k) => scaleKeys(k, 1 / sp)); c.fadeIn /= sp; c.fadeOut /= sp; }
+      Object.assign(c, { id: cc.id + '~' + n.id, start: at, linkId: null, _track: tr }); out.push(c);
+    }
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ store with history
 class Store {
   constructor() {
@@ -152,22 +175,26 @@ class Store {
     if (!this._pending) return;
     try { this.runPostEdit(this._pending.data); } catch (e) { console.warn('postEdit', e); }
     const after = this.snapshot();
-    if (after !== this._pending.data) {
-      this.undoStack.push(this._pending);
+    const pend = this._pending; this._pending = null;
+    if (after !== pend.data) {
+      this.undoStack.push(pend);
+      if (this.undoStack.length > 300) this.undoStack.shift();
       this.redoStack = [];
       this.dirty = true;
-      bus.emit('changed', this._pending.label);
+      this.p.modified = Date.now();
+      bus.emit('changed', pend.label);
     }
-    this._pending = null;
   }
   cancel() { if (this._pending) { this.p = JSON.parse(this._pending.data); this._pending = null; bus.emit('changed', 'cancel'); } }
   undo() {
+    if (this._pending) this.end(); // a slider/drag still open becomes its own step first
     const s = this.undoStack.pop(); if (!s) return null;
     this.redoStack.push({ label: s.label, data: this.snapshot() });
     this.p = JSON.parse(s.data); this.dirty = true; this.pruneSelection();
     bus.emit('changed', 'undo'); return s.label;
   }
   redo() {
+    if (this._pending) this.end();
     const s = this.redoStack.pop(); if (!s) return null;
     this.undoStack.push({ label: s.label, data: this.snapshot() });
     this.p = JSON.parse(s.data); this.dirty = true; this.pruneSelection();
@@ -207,6 +234,16 @@ export function overlaps(p, trackId, start, end, ignore = new Set()) {
   return p.clips.filter((c) => c.trackId === trackId && !ignore.has(c.id) && c.start < end - EPS && clipEnd(c) > start + EPS);
 }
 
+// sound never overwrites sound (a song must stay in one piece): the wanted audio track if the range is free there,
+// otherwise another free one, otherwise a new track
+export function audioSpot(p, trackId, a, b, ignore = new Set()) {
+  const free = (t) => !t.locked && !p.clips.some((c) => c.trackId === t.id && !ignore.has(c.id) && c.start < b - EPS && clipEnd(c) > a + EPS);
+  const at = p.tracks.filter((t) => t.kind === 'audio'), want = at.find((t) => t.id === trackId);
+  const t = want && free(want) ? want : at.find(free);
+  if (t) return t.id;
+  const nt = newTrack(p, 'audio'); p.tracks.push(nt); return nt.id;
+}
+
 // clear space on a track (overwrite edit): trims/splits existing clips in [start,end)
 export function clearRange(p, trackId, start, end, ignore = new Set()) {
   for (const c of overlaps(p, trackId, start, end, ignore)) {
@@ -231,10 +268,24 @@ export function removeClip(p, id, withLinked = true) {
   ids.forEach((i) => store.selection.delete(i));
 }
 
+// every place of a clip that can hold keyframes (clip-local seconds): trim, split and speed changes treat them all the same
+export function mapKeys(c, fn) {
+  for (const o of [c.transform, c.cam, c.shape, c.text, c.audio, ...(c.effects || []).map((f) => f.params)]) if (o) for (const k of Object.keys(o)) if (isKf(o[k])) o[k] = fn(o[k]);
+  if (isKf(c.volume)) c.volume = fn(c.volume);
+}
+// part of a speed ramp between u0 and u1 (0..1), again normalised to 0..1
+function rampPart(c, u0, u1) {
+  const w = Math.max(1e-9, u1 - u0);
+  return [{ u: 0, v: speedAt(c, u0) }, ...c.ramp.filter((k) => k.u > u0 + 1e-6 && k.u < u1 - 1e-6).map((k) => ({ u: (k.u - u0) / w, v: k.v })), { u: 1, v: speedAt(c, u1) }];
+}
+
 // keep clip.in + sourceLength valid when changing dur
 export function trimClipEnd(p, c, newDur) {
   newDur = Math.max(1 / p.settings.fps, newDur);
-  if (c.reverse) {
+  if (c.ramp && newDur < c.dur - EPS) { // cut the ramp instead of squeezing it: every remaining frame stays where it is
+    const top = c.in + sourceLength(c);
+    c.ramp = rampPart(c, 0, newDur / c.dur); c.dur = newDur; if (c.reverse) c.in = top - sourceLength(c);
+  } else if (c.reverse) {
     // reversed: end of clip corresponds to clip.in; keep top of source fixed
     const top = c.in + sourceLength(c);
     c.dur = newDur; c.in = top - sourceLength(c);
@@ -244,12 +295,13 @@ export function trimClipEnd(p, c, newDur) {
 export function trimClipStart(p, c, delta) {
   // delta > 0 trims in (clip gets shorter), < 0 extends
   delta = Math.min(delta, c.dur - 1 / p.settings.fps);
-  const srcDelta = c.freeze ? 0 : delta * avgSpeed(c);
-  if (!c.reverse) c.in += srcDelta;
+  if (c.ramp && delta > EPS) {
+    const at = c.freeze ? c.in : sourceTime(c, delta), r = rampPart(c, delta / c.dur, 1);
+    if (!c.reverse) c.in = at;
+    c.ramp = r;
+  } else if (!c.reverse && !c.freeze) c.in += delta * avgSpeed(c);
   c.start += delta; c.dur -= delta;
-  for (const k of Object.keys(c.transform)) c.transform[k] = shiftKeys(c.transform[k], -delta);
-  for (const fx of c.effects) for (const k of Object.keys(fx.params)) fx.params[k] = shiftKeys(fx.params[k], -delta);
-  c.volume = shiftKeys(c.volume, -delta);
+  mapKeys(c, (k) => shiftKeys(k, -delta));
   dropBrokenTransitions(p);
 }
 
@@ -273,9 +325,8 @@ export function splitClipAt(p, c, t) {
   c.dur = lt;
   if (c.reverse) { c.in = srcAtCut; /* right keeps original in */ }
   else right.in = srcAtCut;
-  for (const k of Object.keys(right.transform)) right.transform[k] = shiftKeys(right.transform[k], -lt);
-  for (const fx of right.effects) { fx.id = uid('fx'); for (const k of Object.keys(fx.params)) fx.params[k] = shiftKeys(fx.params[k], -lt); }
-  right.volume = shiftKeys(right.volume, -lt);
+  for (const fx of right.effects) fx.id = uid('fx');
+  mapKeys(right, (k) => shiftKeys(k, -lt));
   right.fadeIn = 0; c.fadeOut = 0; right.tIn = null; c.tOut = null;
   p.clips.push(right);
   // transitions on the right edge now belong to the right half
@@ -301,6 +352,7 @@ export function splitAt(p, t, onlyIds = null) {
 // time window of a transition: overlap transitions = the region where clip B lies under clip A,
 // classic ones are centred on the cut
 export const postEditHooks = [];
+export const loadHooks = []; // (project) => void, run on every loaded project after the repair (modules complete their own data)
 export function trWindow(tr, a, b) {
   if (tr.after) { const c = clipEnd(a); return [c, c + tr.dur]; }
   if (tr.before) { const c = clipEnd(a); return [c - tr.dur, c + (tr.post || 0)]; } // e.g. window portal: lives in the end of A // e.g. Wipp-Ruck: only the first frames of B
@@ -370,15 +422,45 @@ export function rippleDeleteRange(p, start, end, trackIds = null) {
   dropBrokenTransitions(p);
 }
 
+// clips that belong together at one place: the clip and its linked sound
+export const linkGroup = (p, c) => { const f = 1.5 / p.settings.fps; return p.clips.filter((x) => x.id === c.id || (c.linkId && x.linkId === c.linkId && Math.abs(x.start - c.start) < f && Math.abs(clipEnd(x) - clipEnd(c)) < f)); };
+// move the cut a|b to time T. Rolling edit: the picture content stays where it is, only the cut moves (keepIn: B starts
+// with the same frame as before). Small layers sitting on the cut (old Wipp layers, flashes) move along.
+export function moveCut(p, aId, bId, T, { keepIn = false } = {}) {
+  const a = p.clips.find((c) => c.id === aId), b = p.clips.find((c) => c.id === bId); if (!a || !b) return false;
+  const f = 1 / p.settings.fps, old = b.start, d = T - old, med = (c) => p.media.find((m) => m.id === c.mediaId);
+  if (Math.abs(d) < EPS || T < a.start + 2 * f - EPS || T > clipEnd(b) - 2 * f + EPS) return false;
+  if (d > 0 && a.dur + d > maxDurFor(a, med(a)) + EPS) return false; // A has no more picture
+  if (d < 0 && !b.freeze && med(b)?.type === 'video') { if (keepIn || b.reverse) { if (b.dur - d > maxDurFor(b, med(b)) + EPS) return false; } else if (b.in + d * avgSpeed(b) < -EPS) return false; }
+  const trs = p.transitions, A = linkGroup(p, a), B = linkGroup(p, b); // trimming one side alone would drop the transition on this cut
+  for (const x of A) trimClipEnd(p, x, T - x.start);
+  for (const x of B) if (keepIn) { const end = clipEnd(x); x.start = T; x.dur = end - T; } else { trimClipStart(p, x, T - x.start); if (x.in < 0) x.in = 0; }
+  p.transitions = trs;
+  for (const x of p.clips) if (x.trackId !== a.trackId && x.type !== 'audio' && !x.linkId && x.dur <= 1 && (Math.abs(x.start - old) < 1.5 * f || Math.abs(clipEnd(x) - old) < 1.5 * f)) x.start = Math.max(0, x.start + d);
+  dropBrokenTransitions(p); return true;
+}
+// close the hole at time t on a track: everything behind it moves up together – unless another track plays through the
+// hole (song): then only this track and its linked sound
+export function closeGap(p, trackId, t) {
+  const cs = p.clips.filter((c) => c.trackId === trackId).sort((a, b) => a.start - b.start);
+  const prevEnd = cs.filter((c) => clipEnd(c) <= t + 1e-4).reduce((m, c) => Math.max(m, clipEnd(c)), 0);
+  const next = cs.find((c) => c.start >= t - 1e-4); if (!next) return 0;
+  const gap = next.start - prevEnd; if (gap <= 0) return 0;
+  const lockedT = new Set(p.tracks.filter((x) => x.locked).map((x) => x.id)); if (lockedT.has(trackId)) return 0;
+  const others = p.clips.filter((c) => c.trackId !== trackId && !lockedT.has(c.trackId));
+  const links = new Set(cs.filter((c) => c.start >= next.start - 1e-4 && c.linkId).map((c) => c.linkId));
+  const through = others.some((c) => !(c.linkId && links.has(c.linkId)) && c.start < next.start - 1e-4 && clipEnd(c) > prevEnd + 1e-4);
+  for (const c of p.clips) if (!lockedT.has(c.trackId) && c.start >= next.start - 1e-4 && (c.trackId === trackId || (c.linkId && links.has(c.linkId)) || !through)) c.start -= gap;
+  dropBrokenTransitions(p); return gap;
+}
+
+// new length after a speed change: keyframes keep their place in the picture
+function setDurScaled(c, dur) { const f = dur / c.dur; if (Math.abs(f - 1) > 1e-9) mapKeys(c, (k) => scaleKeys(k, f)); c.dur = dur; }
 export function setClipSpeed(p, c, speed, keepSource = true) {
   const srcLen = sourceLength(c);
   c.ramp = null;
   c.speed = clamp(speed, 0.05, 100);
-  if (keepSource && !c.freeze) {
-    const f = (srcLen / c.speed) / c.dur;
-    for (const k of Object.keys(c.transform)) c.transform[k] = scaleKeys(c.transform[k], f);
-    c.dur = srcLen / c.speed;
-  }
+  if (keepSource && !c.freeze) setDurScaled(c, srcLen / c.speed);
   dropBrokenTransitions(p);
 }
 export function setClipRamp(p, c, ramp) {
@@ -386,7 +468,7 @@ export function setClipRamp(p, c, ramp) {
   c.ramp = ramp && ramp.length >= 2 ? ramp.map((k) => ({ u: clamp(k.u, 0, 1), v: clamp(k.v, 0.05, 100) })).sort((a, b) => a.u - b.u) : null;
   if (!c.ramp) c.speed = c.speed || 1;
   const avg = avgSpeed(c);
-  if (!c.freeze) c.dur = srcLen / avg;
+  if (!c.freeze) setDurScaled(c, srcLen / avg);
   dropBrokenTransitions(p);
 }
 
@@ -418,14 +500,23 @@ export function repairProject(raw) {
       n.audio = Object.assign(defaultAudio(), c.audio || {});
       if (n.type === 'text') n.text = Object.assign(defaultText(), c.text || {});
       if (n.type === 'shape') n.shape = Object.assign({}, c.shape || {});
-      n.effects = (c.effects || []).filter((f) => f && f.type).map((f) => ({ id: f.id || uid('fx'), type: f.type, enabled: f.enabled !== false, params: f.params || {} }));
+      n.effects = (c.effects || []).filter((f) => f && f.type).map((f) => ({ ...f, id: f.id || uid('fx'), enabled: f.enabled !== false, params: f.params || {} })); // extra fields stay (filter origin, tracking)
       return n;
     });
-  p.transitions = Array.isArray(p.transitions) ? p.transitions.filter((t) => t && t.a && t.b && t.type) : [];
+  p.transitions = Array.isArray(p.transitions) ? p.transitions.filter((t) => t && t.a && t.b && t.type).map((t) => ({ ...t, id: t.id || uid('tr'), dur: isFinite(t.dur) && t.dur > 0 ? t.dur : 1 / p.settings.fps, params: t.params || {} })) : [];
   p.markers = Array.isArray(p.markers) ? p.markers.filter((m) => m && isFinite(m.t)) : [];
   p.sequences = Array.isArray(p.sequences) ? p.sequences.filter((q) => q && q.id && Array.isArray(q.clips) && Array.isArray(q.tracks)) : [];
+  for (const h of loadHooks) try { h(p); } catch (e) { console.warn('loadHook', e); }
   dropBrokenTransitions(p);
   return p;
 }
 
 export { evalParam, isKf };
+
+// the picture track: the one with the most video seconds
+export function pictureTrack(p = store.p) {
+  let best = null, bs = 0; for (const t of p.tracks) { if (t.kind !== 'video') continue; const s = p.clips.reduce((a, c) => a + (c.trackId === t.id && !c.off && c.type !== 'adjust' && c.type !== 'text' ? c.dur * (c.type === 'video' ? 1 : 0.3) : 0), 0); if (s > bs + 1e-6) { bs = s; best = t; } }
+  return best;
+}
+// logo or end card (its length is fixed)
+export const isEndCard = (p, c) => c.type === 'image' || /outro|logo|abspann|end ?card/i.test(`${c.name || ''} ${p.media.find((m) => m.id === c.mediaId)?.name || ''}`);

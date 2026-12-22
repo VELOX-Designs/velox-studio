@@ -43,6 +43,10 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | ✈ **Sturzflug in den Drop** | Objekt wird freigestellt, der echte Hintergrund weich aufgefüllt; es kippt mit der Nase nach unten, stürzt immer schneller ab, die Kamera kippt hinterher – weißer Blitz auf den Drop |
 | 💡 **Lichter gehen an** | Warme helle Lichter sind bis zum Moment aus und gehen dann mit kurzem Bloom an; Moment per Marker verschiebbar, Schwelle/Glow/Abklingzeit einstellbar |
 | 🏷 **Namens-Karte** | Standbild in Schwarz-Weiß, Person bleibt farbig mit weißem Rand, riesiger Name in Impact HINTER der Person |
+| ✅ **Edit-Check** (Strg+Umschalt+O) | Ein Klick vor dem Export, dann eine Liste mit Zeitstempeln: Schnitt neben dem Kick, Wipp vergessen, Stelle doppelt benutzt, ruckelnder Clip-Rand, Shot zu dunkel, Lücke, Outro zu lang. Klick springt hin, einfache Fehler behebt ein Knopf |
+| 🎙 **Feedback-Taste** (F) | Beim Anschauen halten und reinreden: Whisper schreibt den Satz als Marker an genau diese Stelle (kurz antippen = selbst schreiben). Die Marker wandern mit ihrem Shot, Liste zum Abhaken, über die API lesbar |
+| 🔁 **Song tauschen** (Strg+Alt+N) | Neuen Song anklicken: die Schnitte wandern auf seine Kicks, der Drop bleibt auf dem Drop, Logos, Ebenen und Outro ziehen mit, die Lautstärke wird angeglichen. Nächster Song = nächster Klick |
+| 🧹 **Clip-Putzer** (Reiter „Shots“) | Zerlegt Aufnahmen in ihre Kamera-Shots, schneidet die ruckelnden Ränder weg, sortiert Stillstand, verrissene Schwenks und zu dunkle Shots aus und markiert, was schon benutzt ist. Drüberfahren spielt, Ziehen fügt ein |
 | ✂ **Sprungschnitt-Block** (Strg+J) | Clip wird zu 2–4 harten Sprüngen auf den nächsten Beat-Markern (je ≥ 0,3 s vorwärts, Clip-Ränder ausgelassen); optional nur auf Blaulicht-an schneiden |
 | ⭐ **Favoriten & Selbst gemacht** | Stern an jedem Effekt/Übergang, Favoriten oben in Bibliothek, Inspector und Rechtsklick-Menü (per Ziehen sortierbar); eigene Presets aus Effekten oder Übergängen speichern |
 | 🎵 **Song mitschieben** | Schneidest du vorne etwas weg, rutscht der Song mit – die Schnitte bleiben auf ihren Beats; der Song endet mit dem Bild (Fade-out) |

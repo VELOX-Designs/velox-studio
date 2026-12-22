@@ -111,13 +111,21 @@ export async function alternateShots({ clipIds } = {}) {
   store.edit(L('Shots abwechselnd sortieren', 'Alternate shots'), (p) => {
     const oldIds = new Set(clips.flatMap((c) => [c.id, ...store.linked(c).map((l) => l.id)]));
     const linkedOf = new Map(clips.map((c) => [c.id, store.linked(c)]));
+    // what sits on the cuts stays there; only effects made for one certain shot (fly-in, nosedive, portal) go, their landing Wipp becomes a normal one
+    const cutTr = p.transitions.filter((t) => clips.some((c) => c.id === t.a || c.id === t.b)), edges = clips.map((c) => [c.tIn, c.tOut]), newId = new Map(), W = window.__wipp;
+    p.transitions = p.transitions.filter((t) => !cutTr.includes(t));
     p.clips = p.clips.filter((c) => !oldIds.has(c.id));
     order.forEach((x, k) => {
       const s = slots[k]; const linkId = x.linkId ? uid('lnk') : null; const m = store.media(x.mediaId);
-      let inn = x.in; const need = s.dur * (x.speed || 1); if (m?.duration && inn + need > m.duration) inn = Math.max(0, m.duration - need);
-      p.clips.push(newClip({ ...deepClone(x), id: uid('clp'), start: s.start, dur: s.dur, trackId: s.trackId, in: inn, linkId }));
+      let inn = x.in; const need = sourceLength({ ...x, dur: s.dur }); if (m?.duration && inn + need > m.duration) inn = Math.max(0, m.duration - need);
+      const n = newClip({ ...deepClone(x), id: uid('clp'), start: s.start, dur: s.dur, trackId: s.trackId, in: inn, linkId, tIn: deepClone(edges[k][0]) || null, tOut: deepClone(edges[k][1]) || null });
+      newId.set(clips[k].id, n.id); p.clips.push(n);
       for (const l of linkedOf.get(x.id) || []) p.clips.push(newClip({ ...deepClone(l), id: uid('clp'), start: s.start, dur: s.dur, in: inn, linkId }));
     });
+    for (const t of cutTr) {
+      const a = newId.get(t.a) || t.a, b = newId.get(t.b) || t.b;
+      if (W?.isLanding(t.type)) { const B = p.clips.find((c) => c.id === b), v = W.isWipp(B?.tIn?.type) ? (B.tIn.type === 'wipp' ? 1 : 2) : 0; if (B) B.tIn = null; if (v) W.wippOnCut(p, a, b, v); } else p.transitions.push({ ...t, a, b });
+    }
     dropBrokenTransitions?.(p);
   });
   const rep = alternationReport();

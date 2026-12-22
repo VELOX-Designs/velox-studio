@@ -72,6 +72,7 @@ export async function planRemix(c, target) {
       if (!best || score < best.score) best = { a, b, s0, score };
     }
   }
+  if (!best) throw new Error(L('Kein sauberer Sprung für diese Länge – Ziel etwas länger oder kürzer wählen', 'No clean jump for this length – choose a slightly different one'));
   return { cuts: [best], start: best.s0, length: best.a - best.s0 + END - best.b, end: END, bpm: an.bpm, quality: best.score };
 }
 

@@ -73,8 +73,8 @@ export async function createCaptions({ clipId, lang = 'auto', preset = 'cap_pop'
   perCap = perCap || pr.words;
   let segs = segments;
   if (!segs) {
-    const pm = progressModal(L('Erkenne Sprache (lokal)…', 'Transcribing (local)…'));
-    try { segs = await transcribe(m.path, c.in, sourceLength(c), lang, (p) => pm.set(p)); } finally { pm.close(); }
+    const pm = progressModal(L('Erkenne Sprache (lokal)…', 'Transcribing (local)…')); const ac = new AbortController(); pm.onCancel(() => ac.abort());
+    try { segs = await transcribe(m.path, c.in, sourceLength(c), lang, (p) => pm.set(p), ac.signal); } finally { pm.close(); }
   }
   const words = wordsFromSegments(segs);
   if (!words.length) { toast(L('Keine Sprache erkannt', 'No speech detected'), 'err'); return 0; }

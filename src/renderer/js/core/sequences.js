@@ -52,8 +52,9 @@ function remapIds(s) {
 export function renameSeq(id, name) { store.edit('Sequenz umbenennen', (p) => { if (id === p.activeSeq) p.seqName = name; else { const s = p.sequences.find((x) => x.id === id); if (s) s.name = name; } }); bus.emit('sequences'); }
 export function deleteSeq(id) {
   const p = store.p; ensureSeqs(p);
-  if (id === p.activeSeq) { if (!p.sequences.length) throw new Error(L('Letzte Sequenz kann nicht gelöscht werden', 'Cannot delete the last sequence')); const other = p.sequences[0]; switchSeq(other.id); }
-  if (store.p.clips.some((c) => c.seqId === id) || store.p.sequences.some((s) => s.clips.some((c) => c.seqId === id))) throw new Error(L('Sequenz wird als verschachtelter Clip verwendet', 'Sequence is used as a nested clip'));
+  if (id === p.activeSeq && !p.sequences.length) throw new Error(L('Letzte Sequenz kann nicht gelöscht werden', 'Cannot delete the last sequence'));
+  if (p.clips.some((c) => c.seqId === id) || p.sequences.some((s) => s.id !== id && s.clips.some((c) => c.seqId === id))) throw new Error(L('Sequenz wird als verschachtelter Clip verwendet', 'Sequence is used as a nested clip'));
+  if (id === p.activeSeq) switchSeq(p.sequences[0].id);
   store.edit('Sequenz löschen', (pp) => { pp.sequences = pp.sequences.filter((s) => s.id !== id); });
   bus.emit('sequences');
 }

@@ -1,9 +1,9 @@
 // Automation API: lets AI assistants (Claude via MCP) and scripts control VELOX Studio.
 // Local HTTP on 127.0.0.1 only, protected by a random token stored in %APPDATA%/velox-studio/api.json.
 import { commands, run } from './commands.js';
-import { store, clipEnd, sourceLength } from './project.js';
+import { store, clipEnd, sourceLength, repairProject } from './project.js';
 import { paths, settings } from './settings.js';
-import { importFiles, placeMedia, appendToMain } from './media.js';
+import { importFiles, placeMedia, appendToMain, ensureMediaCaches } from './media.js';
 import { bus, deepClone } from './util.js';
 import { N } from './i18n.js';
 import { EFFECTS } from '../render/effects.js';
@@ -18,6 +18,7 @@ const path = require('path');
 
 let server = null;
 export const apiInfo = { port: 0, token: '' };
+export const stateParts = {}; // more parts of GET /state from other modules: name -> () => data
 
 function summary() {
   const P = store.p;
@@ -29,7 +30,7 @@ function summary() {
     tracks: P.tracks.map((t) => ({ id: t.id, kind: t.kind, name: t.name, muted: t.muted, locked: t.locked, hidden: t.hidden })),
     media: P.media.map((m) => ({ id: m.id, name: m.name, path: m.path, type: m.type, duration: m.duration, width: m.width, height: m.height, fps: m.fps, hasAudio: m.hasAudio, folder: m.folder })),
     clips: P.clips.slice().sort((a, b) => a.start - b.start).map((c) => ({ id: c.id, type: c.type, trackId: c.trackId, name: c.name, mediaId: c.mediaId, start: +c.start.toFixed(4), end: +clipEnd(c).toFixed(4), dur: +c.dur.toFixed(4), in: +c.in.toFixed(4), sourceLength: +sourceLength(c).toFixed(4), speed: c.speed, ramp: c.ramp, reverse: c.reverse, linkId: c.linkId, muted: c.muted, volume: c.volume, effects: c.effects.map((f) => ({ id: f.id, type: f.type, enabled: f.enabled, params: f.params })), text: c.text?.content })),
-    transitions: P.transitions, markers: P.markers,
+    transitions: P.transitions, markers: P.markers, ...Object.fromEntries(Object.entries(stateParts).map(([k, f]) => [k, f()])),
   };
 }
 
@@ -37,7 +38,14 @@ const handlers = {
   'GET /ping': () => ({ ok: true, app: 'VELOX Studio', version: paths.version }),
   'GET /state': () => summary(),
   'GET /project': () => deepClone(store.p),
-  'POST /project': (b) => { store.edit('API: Projekt ersetzen', (p) => Object.assign(p, b.project)); return { ok: true }; },
+  // missing fields are filled in and broken clips dropped, exactly like opening a file (scripts write only what they need)
+  'POST /project': (b) => {
+    if (!b.project || typeof b.project !== 'object') throw new Error('project fehlt');
+    const before = (b.project.clips || []).length;
+    store.edit('API: Projekt ersetzen', (p) => { const n = repairProject({ ...p, ...b.project }); for (const k of Object.keys(p)) delete p[k]; Object.assign(p, n); });
+    store.pruneSelection(); ensureMediaCaches(); bus.emit('sequences');
+    return { ok: true, clips: store.p.clips.length, dropped: Math.max(0, before - store.p.clips.length) };
+  },
   'GET /commands': () => [...commands.values()].map((c) => ({ id: c.id, name: N(c.name), category: c.cat, key: c.key || '', args: c.args || '' })),
   'GET /catalog': () => ({
     effects: Object.values(EFFECTS).map((d) => ({ id: d.id, name: N(d.name), category: d.cat, params: (d.params || []).map((q) => ({ key: q.k, type: q.type, min: q.min, max: q.max, default: q.def, options: q.options })) })),
@@ -75,10 +83,10 @@ export function startApi() {
       const key = `${req.method} ${req.url.split('?')[0]}`;
       const h = handlers[key];
       if (!h) return send(404, { error: 'not found', routes: Object.keys(handlers) });
-      let body = '';
-      req.on('data', (d) => { body += d; if (body.length > 50e6) req.destroy(); });
+      const parts = []; let size = 0; // whole bytes first, then text: an umlaut can be split between two packets
+      req.on('data', (d) => { parts.push(d); size += d.length; if (size > 50e6) req.destroy(); });
       req.on('end', async () => {
-        try { const b = body ? JSON.parse(body) : {}; const r = await h(b); bus.emit('api', key); send(200, r ?? { ok: true }); }
+        try { const body = Buffer.concat(parts).toString('utf8').replace(/^\uFEFF/, ''); const b = body ? JSON.parse(body) : {}; const r = await h(b); bus.emit('api', key); send(200, r ?? { ok: true }); }
         catch (e) { send(400, { error: e.message }); }
       });
     });

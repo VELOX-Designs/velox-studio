@@ -1,8 +1,8 @@
 // Media import, metadata, background jobs (thumbnails, waveforms, proxies) and timeline insertion.
-import { store, newClip, clipEnd, clearRange, newTrack, defaultText, rippleTrack } from './project.js';
+import { store, newClip, clipEnd, clearRange, newTrack, defaultText, rippleTrack, audioSpot } from './project.js';
 import { uid, bus, fileUrl } from './util.js';
-import { probe, makeFilmstrip, makePoster, makePeaks, makeProxy } from './ffmpeg.js';
-import { settings } from './settings.js';
+import { probe, makeFilmstrip, makePoster, makePeaks, makeProxy, cacheKey, cacheDir, run as ffrun } from './ffmpeg.js';
+import { settings, paths } from './settings.js';
 import { defaultShape } from '../render/shapes.js';
 const path = require('path');
 const fs = require('fs');
@@ -32,6 +32,19 @@ function pump() {
 }
 export const jobCount = () => jobs.length + running;
 
+// same file, whatever the spelling (C:/x, C:\\x, upper/lower case)
+export const samePath = (a, b) => path.normalize(String(a || '')).toLowerCase() === path.normalize(String(b || '')).toLowerCase();
+
+// small still of a source at one moment (cached), for lists of shots
+const stills = new Map();
+export function shotStill(m, t, w = 192) {
+  const key = `${cacheKey(m.path)}_${Math.max(0, t).toFixed(2)}_${w}`, out = path.join(cacheDir('thumbs'), key + '.jpg'); if (stills.has(key)) return stills.get(key); if (fs.existsSync(out)) return Promise.resolve(out);
+  const file = m.proxyPath && fs.existsSync(m.proxyPath) ? m.proxyPath : m.path, tmp = out.replace(/\.jpg$/, `.part${++stillNo}.jpg`);
+  const job = addJob('Thumbnail', () => ffrun(['-ss', String(Math.max(0, t)), '-i', file, '-an', '-frames:v', '1', '-vf', `scale=${w}:-2`, '-q:v', '4', tmp]).then(() => { fs.renameSync(tmp, out); return out; }), 1).catch((e) => { try { fs.unlinkSync(tmp); } catch {} console.warn('still', m.name, e.message); return null; }).finally(() => stills.delete(key));
+  stills.set(key, job); return job;
+}
+let stillNo = 0;
+
 // ------------------------------------------------------------------ import
 export async function importFiles(files, folderId = 'root') {
   const added = [];
@@ -45,7 +58,7 @@ export async function importFiles(files, folderId = 'root') {
   for (const file of list) {
     const ext = path.extname(file).slice(1).toLowerCase();
     if (!ALL_EXT.includes(ext)) continue;
-    const existing = store.p.media.find((m) => m.path === file);
+    const existing = store.p.media.find((m) => samePath(m.path, file));
     if (existing) { added.push(existing); continue; }
     try {
       const info = await probe(file);
@@ -71,10 +84,10 @@ export function prepareMedia(m) {
       thumbs.set(m.id, { poster, strip: strip?.file, count: strip?.count || 1 });
       if (strip?.file) { const im = new Image(); im.onload = () => bus.emit('thumbs'); im.src = fileUrl(strip.file); stripImages.set(m.id, im); }
       bus.emit('thumbs');
-    }, 2);
+    }, 2).catch((e) => console.warn('thumbnail', m.name, e.message));
   }
   if (m.hasAudio || m.type === 'audio') {
-    addJob('Waveform', async () => { const pk = await makePeaks(m); peaks.set(m.id, pk); bus.emit('thumbs'); }, 1);
+    addJob('Waveform', async () => { const pk = await makePeaks(m); peaks.set(m.id, pk); bus.emit('thumbs'); }, 1).catch((e) => console.warn('waveform', m.name, e.message));
   }
   if (m.type === 'video') {
     const unsupported = ['prores', 'dnxhd', 'cfhd', 'mpeg2video', 'mpeg4', 'msmpeg4v3', 'wmv3', 'vc1', 'hap', 'mjpeg', 'qtrle', 'rawvideo', 'ffv1', 'h263', 'flv1', 'gif'].includes(m.vcodec) || (m.pixfmt || '').includes('422') || (m.pixfmt || '').includes('444') || (m.pixfmt || '').includes('10');
@@ -83,11 +96,11 @@ export function prepareMedia(m) {
   }
 }
 // edit-friendly proxy when the original is heavy: above 1080p, high-fps 1080p+, or long GOP (few keyframes → slow seeking)
-const proxyBusy = new Set(), proxyNotNeeded = new Set(), proxyChecking = new Set();
+const proxyBusy = new Set(), proxyNotNeeded = new Set(), proxyChecking = new Set(), proxyFailed = new Set(); // failed: not again by itself in this session
 window.__proxyBusy = () => proxyBusy.size + proxyChecking.size;
 window.__proxyBusyPaths = () => new Set([...proxyBusy, ...proxyChecking]);
 export async function maybeProxy(m) {
-  if (m.type !== 'video' || m._proxying || proxyBusy.has(m.path) || proxyNotNeeded.has(m.path) || (m.proxyPath && fs.existsSync(m.proxyPath))) return;
+  if (m.type !== 'video' || m._proxying || proxyBusy.has(m.path) || proxyFailed.has(m.path) || proxyNotNeeded.has(m.path) || (m.proxyPath && fs.existsSync(m.proxyPath))) return;
   if (m.proxyPath) m.proxyPath = null;
   if (proxyChecking.has(m.path)) return; proxyChecking.add(m.path);
   try {
@@ -98,11 +111,12 @@ export async function maybeProxy(m) {
 }
 // projects built or replaced through the API / scripts never pass the import → check on every change (debounced)
 let scanT = null;
-bus.on('changed', () => { if (settings.autoProxy === false) return; clearTimeout(scanT); scanT = setTimeout(() => { for (const m of store.p.media) if (m.type === 'video' && !(m.proxyPath && fs.existsSync(m.proxyPath)) && !proxyBusy.has(m.path) && !proxyNotNeeded.has(m.path) && fs.existsSync(m.path)) maybeProxy(m); }, 1200); });
+bus.on('changed', (l) => { if (l !== 'live') for (const m of store.p.media) if (m.proxyPath && !fs.existsSync(m.proxyPath)) m.proxyPath = null; if (settings.autoProxy === false) return; clearTimeout(scanT); scanT = setTimeout(() => { for (const m of store.p.media) if (m.type === 'video' && !(m.proxyPath && fs.existsSync(m.proxyPath)) && !proxyBusy.has(m.path) && !proxyFailed.has(m.path) && !proxyNotNeeded.has(m.path) && fs.existsSync(m.path)) maybeProxy(m); }, 1200); });
 bus.on('project:loaded', () => { if (settings.autoProxy === false) return; setTimeout(() => { for (const m of store.p.media) if (m.type === 'video' && fs.existsSync(m.path)) maybeProxy(m); }, 800); });
 
-export function createProxy(m) {
-  if (m._proxying || proxyBusy.has(m.path)) return;
+export function createProxy(m, { again = false } = {}) {
+  if (again) proxyFailed.delete(m.path); // asked for by hand
+  if (m._proxying || proxyBusy.has(m.path) || proxyFailed.has(m.path) || !fs.existsSync(m.path)) return;
   m._proxying = true; proxyBusy.add(m.path);
   bus.emit('media:progress', m.id, 0);
   return addJob('Proxy', async () => {
@@ -113,8 +127,31 @@ export function createProxy(m) {
       bus.emit('media:progress', m.id, null);
       bus.emit('toast', `Proxy fertig: ${m.name}`, 'ok');
       bus.emit('changed', 'proxy');
-    } finally { m._proxying = false; proxyBusy.delete(m.path); }
-  }, 0);
+    } finally { m._proxying = false; proxyBusy.delete(m.path); bus.emit('media:progress', m.id, null); }
+  }, 0).catch((e) => {
+    proxyFailed.add(m.path); console.warn('proxy', m.name, e.message);
+    bus.emit('toast', `Proxy für ${m.name} ging nicht – es läuft mit dem Original weiter`, 'err');
+  });
+}
+
+// ------------------------------------------------------------------ cache cleaning
+// Only what VELOX builds again by itself. Results that projects use as media (AI slow motion, cutouts, stems, stabilised clips …) stay.
+const TEMP_CACHE = ['proxies', 'reversed', 'tmp', 'preview'];
+function tempFiles() {
+  const root = path.join(paths.userData, 'cache'), out = [];
+  const walk = (d) => { let l = []; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch {} for (const e of l) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else { try { out.push({ f, size: fs.statSync(f).size }); } catch {} } } };
+  TEMP_CACHE.forEach((s) => walk(path.join(root, s)));
+  try { for (const n of fs.readdirSync(path.join(root, 'rife'))) if (/_(in|out)$/.test(n)) walk(path.join(root, 'rife', n)); } catch {} // single frames of aborted slow motions
+  return out;
+}
+export const cacheSize = () => tempFiles().reduce((s, x) => s + x.size, 0);
+export async function clearCache() {
+  for (const m of store.p.media) m.proxyPath = null; // the preview lets go of the files first
+  bus.emit('cache:clear'); bus.emit('changed', 'proxy');
+  await new Promise((r) => setTimeout(r, 700));
+  let freed = 0, left = 0;
+  for (const x of tempFiles()) { try { fs.unlinkSync(x.f); freed += x.size; } catch { left += x.size; } }
+  return { freed, left };
 }
 
 export function ensureMediaCaches() {
@@ -151,8 +188,7 @@ export function placeMedia(p, m, t, { videoTrackId, audioTrackId, insert = false
   if (insert) {
     for (const tr of p.tracks) {
       if (tr.locked) continue;
-      // split clips that straddle t, then shift everything right
-      for (const c of p.clips.filter((c) => c.trackId === tr.id && c.start < t - 1e-4 && clipEnd(c) > t + 1e-4)) { /* split handled by caller */ }
+      // everything from t on moves right (the caller has split the pictures at t; a song running through stays whole)
       for (const c of p.clips) if (c.trackId === tr.id && c.start >= t - 1e-4) c.start += dur;
     }
   }
@@ -162,8 +198,7 @@ export function placeMedia(p, m, t, { videoTrackId, audioTrackId, insert = false
     p.clips.push(c); created.push(c);
   }
   if (m.type === 'audio' || (m.type === 'video' && m.hasAudio)) {
-    clearRange(p, aTrack.id, t, t + dur);
-    const c = newClip({ trackId: aTrack.id, type: 'audio', mediaId: m.id, name: m.name, start: t, dur, in: inPoint, linkId });
+    const c = newClip({ trackId: audioSpot(p, aTrack?.id, t, t + dur), type: 'audio', mediaId: m.id, name: m.name, start: t, dur, in: inPoint, linkId });
     p.clips.push(c); created.push(c);
   }
   return created;
@@ -207,11 +242,7 @@ export function freeVideoTrack(p, a, b, minIndex = 0) {
   p.tracks.splice(lastV + 1, 0, nt);
   return nt;
 }
-export function freeAudioTrack(p, a, b) {
-  const at = p.tracks.filter((x) => x.kind === 'audio');
-  for (const t of at) if (!t.locked && !p.clips.some((c) => c.trackId === t.id && c.start < b - 1e-4 && clipEnd(c) > a + 1e-4)) return t;
-  const nt = newTrack(p, 'audio'); p.tracks.push(nt); return nt;
-}
+export function freeAudioTrack(p, a, b) { const id = audioSpot(p, null, a, b); return p.tracks.find((t) => t.id === id); }
 export { rippleTrack };
 
 export function addShapeClip(p, t, shape = {}, dur = 3) {

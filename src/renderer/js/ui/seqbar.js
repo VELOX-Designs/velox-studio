@@ -1,5 +1,5 @@
 // Sequence tabs above the timeline + source monitor (preview media, set in/out, insert/overwrite).
-import { store, clipEnd, splitAt } from '../core/project.js';
+import { store, clipEnd, splitAt, dropBrokenTransitions } from '../core/project.js';
 import { el, $, bus, tc, fileUrl, clamp } from '../core/util.js';
 import { L } from '../core/i18n.js';
 import { allSeqs, switchSeq, newSeq, renameSeq, deleteSeq, ensureSeqs } from '../core/sequences.js';
@@ -44,12 +44,12 @@ export function initSeqBar() {
 
 // ------------------------------------------------------------------ source monitor
 let mon = null;
-export function openSourceMonitor(media) {
+export function openSourceMonitor(media, part) {
   closeSourceMonitor();
   if (media.type === 'audio' && !media.duration) return;
-  const st = { in: 0, out: media.duration || 5 };
+  const st = { in: part?.in ?? 0, out: part?.out ?? (media.duration || 5) };
   const v = el(media.type === 'audio' ? 'audio' : media.type === 'image' ? 'img' : 'video', { src: fileUrl(media.path), style: { width: '100%', height: '100%', objectFit: 'contain', background: '#000', display: 'block' } });
-  if (v.tagName !== 'IMG') { v.preload = 'auto'; }
+  if (v.tagName !== 'IMG') { v.preload = 'auto'; if (st.in) v.currentTime = st.in; }
   const tcEl = el('span', { class: 'tc' }, '00:00:00:00');
   const io = el('span', { class: 'muted' });
   const bar = el('div', { class: 'srcmon-bar' }); const range = el('div', { class: 'srcmon-range' }); const head = el('div', { class: 'srcmon-head' }); bar.append(range, head);
@@ -66,9 +66,9 @@ export function openSourceMonitor(media) {
   const place = (insert) => {
     const t = Math.round(store.time * store.fps) / store.fps;
     store.edit(insert ? 'Einfügen (Insert)' : 'Überschreiben', (p) => {
-      if (insert) splitAt(p, t);
+      if (insert) splitAt(p, t, new Set(p.clips.filter((c) => c.type !== 'audio' || c.linkId).map((c) => c.id))); // never cuts a song in two
       const cs = placeMedia(p, media, t, { videoTrackId: tl.targetVideo, audioTrackId: tl.targetAudio, insert, inPoint: st.in, outPoint: media.type === 'image' ? null : st.out });
-      store.select(cs.map((c) => c.id));
+      dropBrokenTransitions(p); store.select(cs.map((c) => c.id));
     });
     toast(insert ? L('Eingefügt (Insert)', 'Inserted') : L('Überschrieben', 'Overwritten'), 'ok', 1200);
   };

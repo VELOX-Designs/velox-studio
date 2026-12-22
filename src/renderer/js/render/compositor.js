@@ -43,7 +43,7 @@ export function activeVisualLayers(p, t) {
   const vtracks = p.tracks.filter((tr) => tr.kind === 'video');
   for (const tr of vtracks) {
     if (tr.hidden) continue;
-    const clips = p.clips.filter((c) => c.trackId === tr.id);
+    const clips = p.clips.filter((c) => c.trackId === tr.id && !c.off);
     // transitions first
     let handled = false;
     for (const x of p.transitions) {

@@ -15,7 +15,7 @@ function api(method, route, body) {
   const data = body ? JSON.stringify(body) : '';
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: cfg.port, path: route, method, headers: { 'x-velox-token': cfg.token, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) }, timeout: 3600_000 }, (res) => {
-      let s = ''; res.on('data', (d) => (s += d)); res.on('end', () => { try { const j = JSON.parse(s); res.statusCode >= 400 ? reject(new Error(j.error || s)) : resolve(j); } catch { reject(new Error(s)); } });
+      const parts = []; res.on('data', (d) => parts.push(d)); res.on('end', () => { const s = Buffer.concat(parts).toString('utf8'); try { const j = JSON.parse(s); res.statusCode >= 400 ? reject(new Error(j.error || s)) : resolve(j); } catch { reject(new Error(s)); } });
     });
     req.on('error', (e) => reject(new Error('VELOX Studio nicht erreichbar: ' + e.message)));
     req.end(data);
@@ -23,7 +23,7 @@ function api(method, route, body) {
 }
 
 const TOOLS = [
-  { name: 'velox_state', description: 'Current project state of VELOX Studio: settings, tracks, media pool, clips (with ids, times, effects), transitions, markers, playhead, selection.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'velox_state', description: 'Current project state of VELOX Studio: settings, tracks, media pool, clips (with ids, times, effects), transitions, markers, playhead, selection, and feedback = what the user said or typed while watching (open remarks with time stamp and the shot they mean; tick them off with velox_run feedbackDone {id, note}).', inputSchema: { type: 'object', properties: {} } },
   { name: 'velox_commands', description: 'List every editor command id with its arguments. All menu actions, tools, AI functions and automation helpers are commands.', inputSchema: { type: 'object', properties: {} } },
   { name: 'velox_catalog', description: 'List available effects (with params), transitions, presets and velocity presets.', inputSchema: { type: 'object', properties: {} } },
   { name: 'velox_run', description: 'Run one editor command, e.g. {command:"split"}, {command:"seek",args:{t:3.5}}, {command:"applyEffect",args:{type:"realism",clipIds:["clp_x"]}}, {command:"addTransition",args:{type:"whippan",a:"clp_a",b:"clp_b"}}, {command:"autoEdit",args:{style:"montage"}}, {command:"renderVideo",args:{out:"C:/x.mp4",height:2160}}.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, args: { type: 'object' } }, required: ['command'] } },

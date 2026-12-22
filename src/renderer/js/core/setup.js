@@ -52,7 +52,7 @@ export async function fetchTo(url, out, onProgress, signal) {
 }
 export function unzip(zip, dest) {
   // Windows 10/11 ship bsdtar (fast, no PowerShell policy issues); PowerShell as fallback
-  const tar = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'tar.exe');
+  const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
   return new Promise((res, rej) => execFile(tar, ['-xf', zip, '-C', dest], { windowsHide: true, maxBuffer: 1e7 }, (e) => {
     if (!e) return res();
     execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -Force -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dest.replace(/'/g, "''")}'`], { windowsHide: true }, (e2) => (e2 ? rej(new Error(L('Entpacken fehlgeschlagen: ', 'Extract failed: ') + (e2.message || e.message))) : res()));
