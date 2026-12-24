@@ -5,6 +5,7 @@ import { store, sourceLength } from '../core/project.js';
 import { L } from '../core/i18n.js';
 import { registerCommands } from '../core/commands.js';
 import { run as ff, cacheDir, cacheKey } from '../core/ffmpeg.js';
+import { pictureInfo, toRgb, fromRgb } from '../core/framereader.js';
 import { importFiles } from '../core/media.js';
 import { toast, progressModal } from '../ui/dialogs.js';
 import { ensureModels, modelPath } from './neural.js';
@@ -31,7 +32,7 @@ async function makeFlow(m, start, dur, factor, kind, pm, signal) {
   const work = out.replace(/\.mp4$/, ''); const inDir = work + '_in', outDir = work + '_out';
   for (const d of [inDir, outDir]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
   pm.set(0.02, L('Frames extrahieren…', 'Extracting frames…'));
-  await ff(['-ss', String(start), '-t', String(dur), '-i', m.path, '-fps_mode', 'passthrough', path.join(inDir, '%08d.png')], { signal });
+  await ff(['-ss', String(start), '-t', String(dur), '-i', m.path, '-vf', 'scale=iw:ih' + toRgb(await pictureInfo(m.path)), '-fps_mode', 'passthrough', path.join(inDir, '%08d.png')], { signal });
   const n = fs.readdirSync(inDir).length;
   await new Promise((res, rej) => {
     const proc = spawn(path.join(modelPath('rife'), 'rife-ncnn-vulkan.exe'), ['-i', inDir, '-o', outDir, '-n', String(n * factor), '-m', 'rife-v4.6', '-f', '%08d.png'], { cwd: modelPath('rife'), windowsHide: true });
@@ -41,7 +42,7 @@ async function makeFlow(m, start, dur, factor, kind, pm, signal) {
     proc.on('close', (code) => { clearInterval(iv); signal?.aborted ? rej(new Error(L('Abgebrochen', 'Cancelled'))) : code === 0 ? res() : rej(new Error('RIFE: ' + e.slice(-300))); });
   });
   pm.set(0.92, L('Video kodieren…', 'Encoding…'));
-  await ff(['-framerate', String(fps * factor), '-i', path.join(outDir, '%08d.png'), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-pix_fmt', 'yuv420p', '-g', String(Math.round(fps * factor / 2)), out], { signal });
+  await ff(['-framerate', String(fps * factor), '-i', path.join(outDir, '%08d.png'), '-vf', fromRgb(), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-g', String(Math.round(fps * factor / 2)), out], { signal });
   fs.rmSync(inDir, { recursive: true, force: true }); fs.rmSync(outDir, { recursive: true, force: true });
   return out;
 }

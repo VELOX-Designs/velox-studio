@@ -46,6 +46,11 @@ const DEFAULTS = {
   exportDir: '',
   whisperModel: '',
   songFolder: '', // for "Song tauschen"
+  clipFolders: [], // where moved clips were found or tidied to, newest first (core/findmedia.js)
+  archiveFolder: '', // target of "Edit fertig"
+  clipWatch: true, // new exports of the Rockstar Editor come in by themselves (core/clipwatch.js)
+  clipWatchVoice: true, // the result is spoken while another program is in front
+  watchFolders: [], // empty = the known export folders
   feedbackLead: 0.35, // s, the remark sits this long before the key press
   feedbackPause: false,
   libraryFolders: [],

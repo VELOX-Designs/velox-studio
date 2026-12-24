@@ -1,20 +1,24 @@
 // Export / rendering: frame-exact offline render with the same GPU compositor as the preview,
 // FFmpeg encoding (H.264/H.265/AV1/ProRes/VP9/GIF, hardware AMF/NVENC/QSV), full audio mix.
-import { store, clipEnd, sourceTime, avgSpeed, sourceLength, speedAt, audibleClips } from '../core/project.js';
-import { el, $, tc, deepClone, fmtBytes, clamp, bus } from '../core/util.js';
+import { store, clipEnd, sourceTime, sourceLength, speedAt, audibleClips } from '../core/project.js';
+import { SR, clipSound, balance, repeats, HALL, ECHO } from '../core/sound.js';
+import { el, $, tc, deepClone, fmtBytes, clamp, bus, fileUrl } from '../core/util.js';
 import { L } from '../core/i18n.js';
 import { settings, setSetting, paths } from '../core/settings.js';
 import { Compositor, neededClips } from '../render/compositor.js';
-import { FrameReader, FFMPEG, detectEncoders, makeReversed } from '../core/ffmpeg.js';
+import { FFMPEG, detectEncoders, makeReversed } from '../core/ffmpeg.js';
+import { FrameReader, pictureInfo, readPlan, fromRgb, LABEL } from '../core/framereader.js';
+import { PictureOut, breathe } from '../render/yuv.js';
 import { evalParam, isKf } from '../core/keyframes.js';
 import { modal, toast } from './dialogs.js';
-import { audioFxChain } from './audiofx.js';
-import { registerCommands } from '../core/commands.js';
+import { audioFxChain, bakedSound } from './audiofx.js';
+import { registerCommands, run } from '../core/commands.js';
 import { engine } from '../playback/engine.js';
 const { spawn } = require('child_process');
 const { ipcRenderer } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 export const EXPORT_PRESETS = [
   { id: 'yt4k60', name: 'YouTube 4K 60fps', h: 2160, fps: 60, codec: 'h264', fmt: 'mp4', q: 18 },
@@ -48,9 +52,9 @@ export function openExportDialog() {
   const fpsSel = sel([23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 120].map((x) => [x, x + ' fps']), st.fps, (v) => (st.fps = +v));
   const fmtSel = sel([['mp4', 'MP4'], ['mov', 'MOV'], ['mkv', 'MKV'], ['webm', 'WebM'], ['gif', 'GIF']], st.fmt, (v) => { st.fmt = v; if (v === 'webm') st.codec = 'vp9'; if (v === 'gif') st.codec = 'gif'; if (v === 'mp4' && ['vp9', 'gif', 'prores'].includes(st.codec)) st.codec = 'h264'; codecSel.value = st.codec; });
   const codecSel = sel([['h264', 'H.264 / AVC'], ['h265', 'H.265 / HEVC'], ['av1', 'AV1'], ['prores', 'Apple ProRes 422 HQ'], ['vp9', 'VP9'], ['gif', 'GIF']], st.codec, (v) => { st.codec = v; if (v === 'prores') st.fmt = 'mov'; if (v === 'vp9' && st.fmt !== 'mkv') st.fmt = 'webm'; if (v === 'gif') st.fmt = 'gif'; if (['h264', 'h265', 'av1'].includes(v) && ['webm', 'gif'].includes(st.fmt)) st.fmt = 'mp4'; fmtSel.value = st.fmt; });
-  const encSel = el('select', {}, el('option', { value: 'auto' }, L('Automatisch (GPU wenn möglich)', 'Automatic (GPU if possible)')), el('option', { value: 'cpu' }, L('Software (beste Qualität)', 'Software (best quality)')));
+  const encSel = el('select', {}, el('option', { value: 'auto' }, L('Automatisch (GPU wenn möglich)', 'Automatic (GPU if possible)')), el('option', { value: 'cpu' }, L('Prozessor (langsam, kleinere Datei)', 'Processor (slow, smaller file)')));
   encSel.onchange = () => { st.enc = encSel.value; refresh(); };
-  detectEncoders().then((enc) => { for (const [k, ok] of Object.entries(enc)) if (ok) encSel.appendChild(el('option', { value: k }, k + ' (GPU)')); encSel.value = st.enc; refresh(); });
+  let found = null; detectEncoders().then((enc) => { found = enc; for (const [k, ok] of Object.entries(enc)) if (ok) encSel.appendChild(el('option', { value: k }, k + ' (GPU)')); encSel.value = st.enc; refresh(); });
   const modeSel = sel([['crf', L('Qualität (konstant)', 'Quality (constant)')], ['cbr', L('Bitrate (kbit/s)', 'Bitrate (kbps)')]], st.mode, (v) => (st.mode = v));
   const qIn = num(st.q, (v) => (st.q = v), { min: 0, max: 51 }), kbIn = num(st.kbps, (v) => (st.kbps = v), { min: 500, max: 400000, step: 500 });
   const audioSel = sel([['aac', 'AAC'], ['opus', 'Opus'], ['pcm', 'PCM (WAV, unkomprimiert)'], ['none', L('Kein Audio', 'No audio')]], st.audio, (v) => (st.audio = v));
@@ -87,11 +91,13 @@ export function openExportDialog() {
     const [a, b] = range();
     const dur = Math.max(0, b - a);
     const frames = Math.round(dur * st.fps);
-    const estMbps = st.mode === 'cbr' ? st.kbps / 1000 : st.codec === 'prores' ? (st.w * st.h * st.fps * 2.4) / 1e6 : (st.w * st.h * st.fps) / 1e6 * ({ h264: 0.12, h265: 0.07, av1: 0.05, vp9: 0.07, gif: 0.5 }[st.codec] || 0.1) * Math.pow(0.89, st.q - 18);
+    const hw = found && ['h264', 'h265', 'av1'].includes(st.codec) ? videoArgs(st, found).hw : null; // the card writes about twice as much for the same number, in a sixth of the time
+    const estMbps = st.mode === 'cbr' ? st.kbps / 1000 : st.codec === 'prores' ? (st.w * st.h * st.fps * 2.4) / 1e6 : (st.w * st.h * st.fps) / 1e6 * ({ h264: hw ? 0.12 : 0.07, h265: hw ? 0.11 : 0.05, av1: hw ? 0.2 : 0.1, vp9: 0.07, gif: 0.5 }[st.codec] || 0.1) * Math.pow(0.89, st.q - 18);
     dirLbl.textContent = st.dir;
     summary.innerHTML = '';
     summary.append(el('div', {}, `${st.w}×${st.h} · ${st.fps} fps · ${st.codec.toUpperCase()} · ${st.fmt.toUpperCase()} · ${tc(dur, st.fps)} (${frames} Frames)`),
       el('div', {}, L('Geschätzte Größe: ', 'Estimated size: ') + fmtBytes((estMbps * 1e6 / 8) * dur + (st.audio === 'none' ? 0 : st.abr * 125 * dur))),
+      ...(found ? [el('div', {}, hw ? L('Rechnet auf der Grafikkarte', 'Runs on the graphics card') + ` (${hw})` : L('Rechnet auf dem Prozessor, das dauert deutlich länger', 'Runs on the processor, which takes much longer'))] : []),
       el('div', {}, L('Datei: ', 'File: ') + path.join(st.dir, `${st.name}.${st.fmt}`)));
     if (previews) renderPreviewThumbs();
   }
@@ -152,24 +158,25 @@ function videoArgs(o, enc) {
   const q = o.q, br = o.kbps + 'k';
   const cbr = o.mode === 'cbr';
   const big = Math.max(o.w || 0, o.h || 0);
-  let hw = o.enc === 'auto' ? pickHw(o.codec, enc) : o.enc === 'cpu' ? null : o.enc;
+  let hw = o.enc === 'cpu' ? null : pickHw(o.codec, enc, o.enc);
   if (hw && ((hw.startsWith('h264') && big > 4096) || big > 8192)) hw = null; // beyond the hardware limit -> software encoder
   const pf = o.ten && (o.codec === 'h265' || o.codec === 'av1') ? 'yuv420p10le' : 'yuv420p';
   if (o.codec === 'gif') return { vf: `fps=${o.fps},split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a`, args: [] , gif: true };
   if (o.codec === 'prores') return { pf: 'yuv422p10le', args: ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0'] };
   if (o.codec === 'vp9') return { pf: 'yuv420p', args: ['-c:v', 'libvpx-vp9', ...(cbr ? ['-b:v', br] : ['-crf', String(q), '-b:v', '0']), '-row-mt', '1', '-deadline', 'good', '-cpu-used', '3'] };
   if (hw) {
-    if (hw.endsWith('_amf')) return { pf: pf === 'yuv420p10le' ? 'p010le' : 'nv12', hw, args: ['-c:v', hw, '-quality', 'quality', ...(cbr ? ['-rc', 'cbr', '-b:v', br] : ['-rc', 'cqp', '-qp_i', String(q), '-qp_p', String(q + 2), ...(hw.startsWith('h264') || hw.startsWith('hevc') ? ['-qp_b', String(q + 4)] : [])])] };
-    if (hw.endsWith('_nvenc')) return { pf, hw, args: ['-c:v', hw, '-preset', 'p6', '-tune', 'hq', ...(cbr ? ['-b:v', br] : ['-rc', 'vbr', '-cq', String(q), '-b:v', '0'])] };
-    if (hw.endsWith('_qsv')) return { pf: 'nv12', hw, args: ['-c:v', hw, '-preset', 'slow', ...(cbr ? ['-b:v', br] : ['-global_quality', String(q)])] };
+    const tag = hw.startsWith('hevc') ? ['-tag:v', 'hvc1'] : [], k = hw.startsWith('av1') ? 2 : 1; // hvc1: Apple devices play nothing else. AV1 counts up to 255: twice the number looks as good as the processor's
+    if (hw.endsWith('_amf')) return { pf: pf === 'yuv420p10le' ? 'p010le' : 'nv12', hw, args: ['-c:v', hw, '-quality', 'quality', ...(cbr ? ['-rc', 'cbr', '-b:v', br] : ['-rc', 'cqp', '-qp_i', String(q * k), '-qp_p', String((q + 2) * k), ...(k === 1 ? ['-qp_b', String(q + 4)] : [])]), ...tag] };
+    if (hw.endsWith('_nvenc')) return { pf, hw, args: ['-c:v', hw, '-preset', 'p6', '-tune', 'hq', ...(cbr ? ['-b:v', br] : ['-rc', 'vbr', '-cq', String(q), '-b:v', '0']), ...tag] };
+    if (hw.endsWith('_qsv')) return { pf: 'nv12', hw, args: ['-c:v', hw, '-preset', 'slow', ...(cbr ? ['-b:v', br] : ['-global_quality', String(q)]), ...tag] };
   }
   if (o.codec === 'h265') return { pf, args: ['-c:v', 'libx265', '-preset', big > 4096 ? 'faster' : 'medium', ...(cbr ? ['-b:v', br] : ['-crf', String(q)]), '-tag:v', 'hvc1'] };
   if (o.codec === 'av1') return { pf, args: ['-c:v', 'libsvtav1', '-preset', '7', ...(cbr ? ['-b:v', br] : ['-crf', String(q)])] };
   return { pf, args: ['-c:v', 'libx264', '-preset', big > 4096 ? 'faster' : 'medium', ...(cbr ? ['-b:v', br, '-maxrate', br, '-bufsize', o.kbps * 2 + 'k'] : ['-crf', String(q)]), '-profile:v', 'high'] };
 }
-function pickHw(codec, enc) {
+function pickHw(codec, enc, want) { // the wanted encoder if this PC has it and it fits the codec, otherwise the one that does
   const m = { h264: ['h264_nvenc', 'h264_amf', 'h264_qsv'], h265: ['hevc_nvenc', 'hevc_amf', 'hevc_qsv'], av1: ['av1_nvenc', 'av1_amf', 'av1_qsv'] }[codec] || [];
-  return m.find((e) => enc?.[e]) || null;
+  return m.find((e) => e === want && enc?.[e]) || m.find((e) => enc?.[e]) || null;
 }
 
 // ------------------------------------------------------------------ audio graph
@@ -189,20 +196,13 @@ function volumeExpr(clip) {
   const tree = (i, j) => { if (i === j) return line(seg[i]); const m = (i + j) >> 1; return `if(lt(t,${num(seg[m][1])}),${tree(i, m)},${tree(m + 1, j)})`; }; // balanced: hundreds of points stay a shallow formula
   return `if(lt(t,${num(k[0].t)}),${num(k[0].v)},if(gte(t,${num(last.t)}),${num(last.v)},${tree(0, seg.length - 1)}))`;
 }
-function atempoChain(s) {
-  const out = []; let r = s;
-  while (r > 2) { out.push('atempo=2'); r /= 2; }
-  while (r < 0.5) { out.push('atempo=0.5'); r /= 0.5; }
-  out.push('atempo=' + r.toFixed(5));
-  return out;
-}
 export function buildAudioGraph(P, rangeStart, rangeEnd, inputOffset) {
   const tracks = P.tracks.filter((t) => t.kind === 'audio');
   const anySolo = tracks.some((t) => t.solo);
   const trackOf = (c) => c._track || tracks.find((t) => t.id === c.trackId); // sound inside nested clips brings its own track settings
   const clips = audibleClips(P).filter((c) => {
     const tr = trackOf(c);
-    if (c.muted || c.off || !tr || tr.muted || (anySolo && (c._track || !tr.solo))) return false;
+    if (c.muted || c.off || c.freeze || !tr || tr.muted || (anySolo && (c._track || !tr.solo))) return false;
     const m = P.media.find((x) => x.id === c.mediaId); if (!m || !fs.existsSync(m.path)) return false; // a missing file must not stop the whole export
     return c.start < rangeEnd && clipEnd(c) > rangeStart;
   });
@@ -211,38 +211,25 @@ export function buildAudioGraph(P, rangeStart, rangeEnd, inputOffset) {
   clips.forEach((c, i) => {
     const m = P.media.find((x) => x.id === c.mediaId); if (!m) return;
     const tr = trackOf(c);
-    const srcLen = sourceLength(c);
-    const srcStart = c.reverse ? c.in : c.in;
-    inputs.push('-ss', srcStart.toFixed(4), '-t', (srcLen + 0.05).toFixed(4), '-i', m.path);
+    const s0 = Math.round(Math.max(0, c.start) * SR), baked = bakedSound(c, m), { input, filters: f } = clipSound(c, baked || m.path, 0, (Math.round(clipEnd(c) * SR) - s0) / SR); // counted in samples: the halves of a song that was cut join without a seam
+    inputs.push(...input);
     const idx = inputOffset + inputs.filter((x) => x === '-i').length - 1;
-    const f = ['aformat=sample_rates=48000:channel_layouts=stereo'];
-    if (c.reverse) f.push('areverse');
-    const sp = c.freeze ? 1 : avgSpeed(c);
-    if (Math.abs(sp - 1) > 1e-3) {
-      if (c.audio?.pitchShift) f.push(`asetrate=${Math.round(48000 * sp)}`, 'aresample=48000');
-      else f.push(...atempoChain(sp));
-    }
-    f.push(`atrim=0:${c.dur.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
     const A = c.audio || {};
-    f.push(...audioFxChain(A));
-    if (A.denoise > 0) f.push(`afftdn=nr=${(8 + A.denoise * 24).toFixed(1)}:nf=-30`);
-    if (A.voice) f.push('highpass=f=90', 'equalizer=f=3200:t=q:w=1:g=4', 'acompressor=threshold=-24dB:ratio=4:attack=5:release=80:makeup=2');
-    if (A.eqLow) f.push(`bass=g=${A.eqLow}:f=200`);
-    if (A.eqMid) f.push(`equalizer=f=1500:t=q:w=0.8:g=${A.eqMid}`);
-    if (A.eqHigh) f.push(`treble=g=${A.eqHigh}:f=6000`);
-    if (A.reverb > 0) f.push(`aecho=0.8:0.7:40|70|110:${(0.3 * A.reverb).toFixed(2)}|${(0.25 * A.reverb).toFixed(2)}|${(0.2 * A.reverb).toFixed(2)}`);
-    if (A.echo > 0) f.push(`aecho=0.8:0.8:280|560:${(0.5 * A.echo).toFixed(2)}|${(0.3 * A.echo).toFixed(2)}`);
+    if (!baked) f.push(...audioFxChain(A));
+    const eq = (o) => { if (o?.eqLow) f.push(`bass=g=${o.eqLow}:f=200:t=s:w=1`); if (o?.eqMid) f.push(`equalizer=f=1500:t=q:w=0.8:g=${o.eqMid}`); if (o?.eqHigh) f.push(`treble=g=${o.eqHigh}:f=6000:t=s:w=1`); }, pan = (p) => { if (p) f.push(`pan=stereo|c0=${balance(p)[0].toFixed(4)}*c0|c1=${balance(p)[1].toFixed(4)}*c1`); };
+    eq(A); // from here on the same as the nodes of the preview (engine.js, getAudio)
+    if (A.reverb > 0) f.push(repeats(HALL, A.reverb));
+    if (A.echo > 0) f.push(repeats(ECHO, A.echo));
     const ve = volumeExpr(c);
     const gain = (tr?.volume ?? 1) * Math.pow(10, (A.gainDb || 0) / 20);
     if (ve) f.push('asetnsamples=n=256:p=0', `volume='${ve}':eval=frame`); // the gain changes once per block: WAV files arrive in 85 ms blocks (audible steps, late), 5 ms is smooth
     const constVol = (isKf(c.volume) ? 1 : c.volume) * gain;
     if (Math.abs(constVol - 1) > 1e-3) f.push(`volume=${constVol.toFixed(4)}`);
-    if (A.pan) f.push(`stereotools=balance_out=${A.pan.toFixed(2)}`);
-    if (tr?.eqLow) f.push(`bass=g=${tr.eqLow}:f=200`); if (tr?.eqMid) f.push(`equalizer=f=1500:t=q:w=0.8:g=${tr.eqMid}`); if (tr?.eqHigh) f.push(`treble=g=${tr.eqHigh}:f=6000`); if (tr?.pan) f.push(`stereotools=balance_out=${(+tr.pan).toFixed(2)}`);
+    pan(A.pan);
+    eq(tr); pan(+tr?.pan);
     if (c.fadeIn > 0) f.push(`afade=t=in:st=0:d=${c.fadeIn.toFixed(3)}`);
     if (c.fadeOut > 0) f.push(`afade=t=out:st=${Math.max(0, c.dur - c.fadeOut).toFixed(3)}:d=${c.fadeOut.toFixed(3)}`);
-    const delayMs = Math.max(0, Math.round(c.start * 1000));
-    f.push(`adelay=${delayMs}:all=1`);
+    f.push(`adelay=${s0}S:all=1`);
     // adelay keeps the source timestamps; amix syncs by pts → re-stamp so every clip sits at its timeline position
     f.push('asetpts=N/SR/TB');
     if (A.duck) {
@@ -255,13 +242,14 @@ export function buildAudioGraph(P, rangeStart, rangeEnd, inputOffset) {
   const total = (rangeEnd - rangeStart).toFixed(4);
   if (!labels.length) return { inputs: ['-f', 'lavfi', '-t', total, '-i', 'anullsrc=r=48000:cl=stereo'], graph: `[${inputOffset}:a]atrim=0:${total},asetpts=PTS-STARTPTS[aout]` };
   const mix = labels.length > 1 ? `${labels.join('')}amix=inputs=${labels.length}:normalize=0:duration=longest:dropout_transition=0,` : `${labels[0]}`;
-  const tail = `apad,atrim=start=${rangeStart.toFixed(4)}:end=${rangeEnd.toFixed(4)},asetpts=PTS-STARTPTS,alimiter=limit=0.98[aout]`;
+  const tail = `apad,atrim=start_sample=${Math.round(rangeStart * SR)}:end_sample=${Math.round(rangeEnd * SR)},asetpts=PTS-STARTPTS,alimiter=limit=0.98:latency=1[aout]`; // the limiter looks 5 ms ahead and would hand everything on that much later
   return { inputs, graph: chains.join(';') + ';' + (labels.length > 1 ? mix + tail : `${labels[0]}${tail}`) };
 }
 
 // ------------------------------------------------------------------ export provider
 export class ExportProvider {
-  constructor(P, W, H, { proxy = false } = {}) { this.P = P; this.W = W; this.H = H; this.useProxy = proxy; this.readers = new Map(); this.frames = new Map(); this.images = new Map(); this.reversed = new Map(); }
+  // comp: the compositor that draws the pictures (a texture goes when its reader is through)
+  constructor(P, W, H, { proxy = false, comp = null } = {}) { this.P = P; this.W = W; this.H = H; this.useProxy = proxy; this.comp = comp; this.readers = new Map(); this.frames = new Map(); this.images = new Map(); this.reversed = new Map(); this.pace = {}; this.files = new Map(); this.info = new Map(); this.steps = null; this.runs = []; this.calls = 0; this.gaps = new Set(); }
   async prepareReverse() {
     for (const c of this.P.clips.filter((c) => c.type === 'video' && c.reverse)) {
       const m = this.P.media.find((x) => x.id === c.mediaId);
@@ -277,47 +265,100 @@ export class ExportProvider {
     const k = Math.min(1, fit * Math.max(1, maxS * 1.15));
     return [Math.max(2, Math.round((m.width * k) / 2) * 2), Math.max(2, Math.round((m.height * k) / 2) * 2)];
   }
-  async prepare(t) {
-    if (!this._cuts) { this._cuts = true; await (await import('../render/cutimg.js')).preloadCutImages(this.P); }
-    const need = neededClips(this.P, t);
-    this.frames.clear();
-    for (const { clip, lt } of need) {
-      const m = this.P.media.find((x) => x.id === clip.mediaId); if (!m) continue;
-      if (clip.type === 'image') {
-        if (!this.images.has(m.id)) { const im = new Image(); im.src = 'file:///' + m.path.replace(/\\/g, '/'); await im.decode().catch(() => {}); this.images.set(m.id, im); }
-        continue;
-      }
-      let file = this.useProxy && m.proxyPath && fs.existsSync(m.proxyPath) ? m.proxyPath : m.path, st = sourceTime(clip, lt);
-      const rv = this.reversed.get(clip.id);
-      if (rv) { file = rv.file; st = clamp(rv.start + rv.len - st, 0, rv.len - 0.001); }
-      st = clamp(st, 0, Math.max(0, m.duration - 0.5 / (m.fps || 30)));
-      let r = this.readers.get(clip.id);
-      if (!r) {
-        const [w, h] = this.decodeSize(clip, m);
-        r = new FrameReader(file, { width: w, height: h, fps: Math.min(120, m.fps || 30), start: st, vcodec: file === m.path ? m.vcodec || undefined : /_a\.webm$/i.test(file) ? 'vp9' : null });
-        this.readers.set(clip.id, r);
-      }
-      r.used = t;
-      const data = await r.get(st);
-      if (data) this.frames.set(clip.id, { data, width: r.w, height: r.h, idx: r.run + '.' + r.index });
-    }
-    // close readers nobody has asked for in the last half second (clips inside nested sequences count too: they used to
-    // be closed after every single picture, so each one started FFmpeg again)
-    for (const [id, r] of this.readers) if (Math.abs(t - r.used) > 0.5) { r.kill(); this.readers.delete(id); }
+  fileOf(m) { let f = this.files.get(m.id); if (!f) this.files.set(m.id, f = this.useProxy && m.proxyPath && fs.existsSync(m.proxyPath) ? m.proxyPath : m.path); return f; }
+  // the picture a clip shows at its time lt: file, picture rate F and number n (the one the preview stands on: the last that has begun)
+  shot(clip, lt) {
+    const m = this.P.media.find((x) => x.id === clip.mediaId); if (!m) return null;
+    let file = this.fileOf(m), st = sourceTime(clip, lt); const rv = this.reversed.get(clip.id), F = Math.min(120, m.fps || 30), end = Math.min(m.duration, (!rv && this.info.get(file)?.dur) || Infinity);
+    if (rv) { file = rv.file; st = clamp(rv.start + rv.len - st, 0, rv.len - 0.001); }
+    return { m, file, F, n: Math.floor(clamp(st, 0, Math.max(0, end - 0.5 / F)) * F + 0.05) };
   }
-  source(clip) {
+  async _image(m) { if (this.images.has(m.id)) return; const im = new Image(); await new Promise((r) => { im.onload = r; im.onerror = () => { this.gaps.add(path.basename(m.path)); r(); }; im.src = fileUrl(m.path); }); this.images.set(m.id, im); } // not decode(): that waits for a visible window, an export would stand still while VELOX is minimised
+  async _know(file) { let i = this.info.get(file); if (!i) this.info.set(file, i = await pictureInfo(file)); return i; }
+  _show(clip, n, img) { this.frames.set(clip.id, img); this.frames.set(clip.id + '@' + n, img); }
+  // The export looks through its whole range first: which picture of which file is needed when. What follows each other in a
+  // file is read in one go, and the next files are opened before their turn.
+  async plan(rs, fps, total) {
+    const ids = new Set(); for (const s of [this.P, ...(this.P.sequences || [])]) for (const c of s?.clips || []) if (c.type === 'video') ids.add(c.mediaId);
+    const files = [...ids].map((id) => this.P.media.find((m) => m.id === id)).filter(Boolean).map((m) => this.fileOf(m)); for (const r of this.reversed.values()) files.push(r.file);
+    await Promise.all([0, 1, 2, 3].map(async () => { while (files.length) await this._know(files.pop()); }));
+    const lanes = new Map(), uses = [], steps = new Array(total); let t0 = performance.now();
+    for (let f = 0; f < total; f++) {
+      const step = steps[f] = [];
+      for (const { clip, lt } of neededClips(this.P, rs + f / fps)) {
+        if (clip.type !== 'video') { const m = this.P.media.find((x) => x.id === clip.mediaId); if (m) step.push({ clip, m }); continue; }
+        const s = this.shot(clip, lt); if (!s) continue; const { n, F } = s, all = (lanes.get(clip.id) || []).filter((x) => x.to >= f - fps); // the same clip can show twice at once (nested sequences)
+        let u = all.find((x) => x.to === f && x.last === n) || all.filter((x) => x.to < f && n >= x.last && n - x.last <= 4 * F).sort((a, b) => b.last - a.last)[0];
+        if (!u) { const [w, h] = this.decodeSize(clip, s.m); u = { file: s.file, F, w, h, from: f, parts: [[n, n]] }; uses.push(u); all.push(u); }
+        else { const p = u.parts[u.parts.length - 1]; if (n === p[1] + 1) p[1] = n; else if (n > p[1]) u.parts.push([n, n]); }
+        u.to = f; u.last = n; lanes.set(clip.id, all); step.push({ clip, u, n });
+      }
+      if (performance.now() - t0 > 12) { await breathe(); t0 = performance.now(); }
+    }
+    const runs = readPlan(uses); for (const r of runs) {
+      const i = r.info = await this._know(r.file), one = r.w * r.h * (i.yuv ? 1.5 : 4);
+      r.room = i.yuv ? 6 : clamp(Math.floor(os.totalmem() / 32 / one), 6, 48); // pictures with transparency come slowly: more of them wait in store
+      r.mem = 2.5e8 + i.size * 1.5 * (i.alpha ? 16 : 36) + one * (r.room + 2); // FFmpeg keeps some three dozen pictures
+    }
+    this.steps = steps; this.runs = runs; return this;
+  }
+  // The way to the first picture is what costs: a recording has to be decoded from its keyframe on. Card and processor each take
+  // one such search at a time, the most urgent first. Two on the same device would only slow each other down.
+  _open(r) { const soft = r.info.hw && this._works(true) && !this._works(false); r.reader = new FrameReader(r.file, { width: r.w, height: r.h, fps: r.F, parts: r.parts, info: r.info, room: r.room, soft, pace: this.pace, onIdle: () => this._ahead() }); }
+  _works(hw) { return this.runs.some((r) => r.reader && !r.done && r.reader.hw === hw && r.reader.working); }
+  _ahead() {
+    if (this.closed) return; const live = this.runs.filter((r) => r.reader && !r.done), room = Math.min(6e9, os.totalmem() / 10); let mem = live.reduce((s, r) => s + r.mem, 0), n = live.filter((r) => r.from > this.f).length;
+    for (const hw of [true, false]) {
+      if (this._works(hw)) continue; const r = this.runs.find((x) => !x.reader && (!hw || x.info.hw)), go = r && n <= 5 && (!n || mem + r.mem <= room);
+      const slow = hw && live.find((x) => x.reader.late(go ? 4 : 1)); if (slow) { slow.reader.toCard(); continue; } // the processor is far too slow, or the card has nothing better to do
+      if (!go) continue;
+      this._open(r); mem += r.mem; n++;
+    }
+  }
+  // the picture the export stands still for: while the processor searches, see now and then whether the card should take over
+  async _get(r, n) {
+    const t = r.info.hw && !r.reader.hw && r.reader.working && !r.reader.run.got ? setInterval(() => this._ahead(), 300) : 0;
+    try { return await r.reader.get(n); } finally { clearInterval(t); }
+  }
+  _end(r) { r.kill(); this.comp?.dropTexture('evid_' + r.id); }
+  // t: time on the timeline; f: number of the picture in a planned range
+  async prepare(t, f = -1) {
+    if (!this._cuts) { this._cuts = true; await (await import('../render/cutimg.js')).preloadCutImages(this.P); }
+    this.frames.clear(); this.f = f; const step = this.steps?.[f], call = ++this.calls;
+    if (step) {
+      for (const r of this.runs) if (r.reader && !r.done && r.to < f) { r.done = true; this._end(r.reader); }
+      for (const x of step) if (x.u && !x.u.run.reader) this._open(x.u.run); // both sides of a transition at once
+      this._ahead();
+      for (const { clip, m, u, n } of step) if (!u) await this._image(m); else if (await this._get(u.run, n)) this._show(clip, n, u.run.reader.img); else this.gaps.add(path.basename(u.file)); // no picture to be had: the export says so in the end
+      return;
+    }
+    for (const { clip, lt } of neededClips(this.P, t)) {
+      if (clip.type === 'image') { const m = this.P.media.find((x) => x.id === clip.mediaId); if (m) await this._image(m); continue; }
+      const a = this.shot(clip, lt); if (!a) continue; const info = await this._know(a.file), s = this.shot(clip, lt), all = this.readers.get(clip.id) || []; this.readers.set(clip.id, all);
+      let r = all.filter((x) => x.call !== call).sort((a, b) => Math.abs(s.n - a.no) - Math.abs(s.n - b.no))[0];
+      if (!r) { const [width, height] = this.decodeSize(clip, s.m); r = new FrameReader(s.file, { width, height, fps: s.F, parts: [[s.n, Infinity]], info }); all.push(r); }
+      r.used = t; r.call = call; if (await r.get(s.n)) this._show(clip, s.n, r.img);
+    }
+    // close readers nobody has asked for in the last half second
+    for (const [id, all] of this.readers) { const stay = all.filter((r) => Math.abs(t - r.used) <= 0.5 || this._end(r)); if (stay.length) this.readers.set(id, stay); else this.readers.delete(id); }
+  }
+  source(clip, lt) {
     const m = this.P.media.find((x) => x.id === clip.mediaId); if (!m) return null;
     if (clip.type === 'image') { const im = this.images.get(m.id); return im ? { key: 'eimg_' + m.id, img: im, w: im.naturalWidth, h: im.naturalHeight, version: m.id } : null; }
-    const f = this.frames.get(clip.id); if (!f) return null;
-    return { key: 'evid_' + clip.id, img: f, w: m.width, h: m.height, version: f.idx + '_' + f.data.length };
+    const s = lt == null ? null : this.shot(clip, lt), f = (s && this.frames.get(clip.id + '@' + s.n)) || this.frames.get(clip.id); if (!f) return null;
+    return { key: 'evid_' + f.idx.split('.')[0], img: f, w: m.width, h: m.height, version: f.idx };
   }
-  close() { for (const r of this.readers.values()) r.kill(); this.readers.clear(); }
+  close() { this.closed = true; for (const all of this.readers.values()) all.forEach((r) => this._end(r)); this.readers.clear(); for (const r of this.runs) if (r.reader && !r.done) { r.done = true; this._end(r.reader); } }
 }
 
 // ------------------------------------------------------------------ render job
+// everything that shows or sounds in this project, nested sequences included
+function mediaIn(P, clips = P.clips, ids = new Set(), seen = new Set()) {
+  for (const c of clips) { if (c.off) continue; if (c.mediaId) ids.add(c.mediaId); const s = c.seqId && !seen.has(c.seqId) && (P.sequences || []).find((x) => x.id === c.seqId); if (s) { seen.add(c.seqId); mediaIn(P, s.clips, ids, seen); } }
+  return ids;
+}
 export async function startExport(o, { silent = false } = {}) {
   if (job) { toast(L('Es läuft bereits ein Export', 'An export is already running'), 'err'); return null; }
-  const P = deepClone(o.project || store.p);
   const W = Math.round(o.w / 2) * 2, H = Math.round(o.h / 2) * 2, fps = +o.fps;
   const [rs, re] = o.range || [0, store.duration()];
   if (!(re - rs > 0.01)) { toast(L('Timeline ist leer – nichts zu exportieren', 'Timeline is empty – nothing to export'), 'err'); throw new Error('empty timeline'); }
@@ -327,6 +368,11 @@ export async function startExport(o, { silent = false } = {}) {
   // scale project to export resolution: compositor works in project units → scale = W / project width
   const abort = new AbortController();
   job = { abort, out, done: 0, total }; // taken at once: a second start while the encoders are tested must not run in parallel
+  // a clip that was moved after opening the project: look for it now, a black hole in the finished edit would be noticed too late
+  const lost = () => { const p = o.project || store.p, ids = mediaIn(p); return p.media.filter((m) => ids.has(m.id) && m.path && !fs.existsSync(m.path)).map((m) => path.basename(m.path)); };
+  if (lost().length) await import('../core/findmedia.js').then((x) => x.healMedia({ quick: true })).catch((e) => console.warn('find clips', e));
+  const holes = lost(), P = deepClone(o.project || store.p);
+  if (holes.length) toast(L('Datei fehlt, diese Stellen werden schwarz: ', 'File is missing, these places stay black: ') + holes.slice(0, 3).join(', ') + (holes.length > 3 ? ' …' : ''), 'err', 12000, { label: L('Clips suchen', 'Find clips'), run: () => run('findClips') });
   // written beside the target and renamed when complete: a cancelled or failed render never destroys an older good export
   const part = path.join(path.dirname(out), `~${path.basename(out, path.extname(out))}.velox-teil${path.extname(out)}`);
   const canvas = document.createElement('canvas');
@@ -334,7 +380,7 @@ export async function startExport(o, { silent = false } = {}) {
   try {
     comp = new Compositor(canvas, { preserve: false });
     comp.setSize(W, H);
-    prov = new ExportProvider(P, W, H);
+    prov = new ExportProvider(P, W, H, { comp });
     // if aspect differs from project, the compositor still renders the project frame into WxH
     enc = await detectEncoders();
     v = videoArgs(o, enc);
@@ -344,8 +390,10 @@ export async function startExport(o, { silent = false } = {}) {
   bus.emit('export:start', job);
   try {
     if (P.clips.some((c) => c.reverse && c.type === 'video')) { ui?.set(0, L('Bereite Rückwärts-Clips vor…', 'Preparing reversed clips…')); await prov.prepareReverse(); }
-    const args = ['-hide_banner', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${W}x${H}`, '-r', String(fps), '-i', 'pipe:0'];
-    let filter = `[0:v]vflip${v.gif ? ',' + v.vf : ',format=' + (v.pf || 'yuv420p')}[vout]`;
+    // 8 bit: the graphics card already hands over finished NV12 pictures. 10 bit, ProRes, GIF and odd widths get RGB, converted once and exactly.
+    const pf = v.pf || 'yuv420p', nv12 = !v.gif && (pf === 'nv12' || pf === 'yuv420p') && W % 4 === 0;
+    const args = ['-hide_banner', '-y', '-f', 'rawvideo', '-pix_fmt', nv12 ? 'nv12' : 'rgba', '-s', `${W}x${H}`, '-r', String(fps), '-i', 'pipe:0'];
+    let filter = `[0:v]${v.gif ? 'vflip,' + v.vf : nv12 ? `${LABEL},format=${pf}` : 'vflip,' + fromRgb(pf)}[vout]`;
     const maps = ['-map', '[vout]'];
     if (o.audio !== 'none' && !v.gif) {
       const ag = buildAudioGraph(P, rs, re, 1);
@@ -364,7 +412,8 @@ export async function startExport(o, { silent = false } = {}) {
     }
     args.push(part);
     console.log('ffmpeg', args.join(' '));
-    const proc = spawn(FFMPEG, args, { windowsHide: true });
+    ui?.set(0, L('Sehe die Clips durch…', 'Looking through the clips…')); await prov.plan(rs, fps, total); if (abort.signal.aborted) throw new Error(L('Export abgebrochen', 'Export cancelled'));
+    const proc = spawn(FFMPEG, args, { windowsHide: true }); if (!v.hw) try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {} // the PC stays usable meanwhile; the encoder on the card needs little of the processor
     let errLog = '';
     proc.stderr.on('data', (d) => { errLog += d.toString(); if (errLog.length > 60000) errLog = errLog.slice(-30000); });
     let exited = false; closed = new Promise((res) => { proc.on('close', (c) => { exited = true; res(c); }); proc.on('error', (e) => { errLog += '\nerror: ' + e.message; exited = true; res(-1); }); });
@@ -372,35 +421,33 @@ export async function startExport(o, { silent = false } = {}) {
     proc.stdin.on('error', () => {});
     abort.signal.addEventListener('abort', () => { try { proc.kill('SIGKILL'); } catch {} });
     const t0 = performance.now();
-    const pool = []; for (let i = 0; i < 3; i++) pool.push({ buf: new Uint8Array(W * H * 4), busy: false });
+    // Three things at once: FFmpeg finds the next pictures, the graphics card draws, FFmpeg encodes. A picture is fetched when the card is through with it.
+    const pics = new PictureOut(comp, W, H, nv12), slots = [0, 1, 2].map(() => ({ buf: new Uint8Array(pics.bytes), busy: false })); let freed = null, sent = 0;
+    const send = async () => {
+      let slot; while (!(slot = slots.find((s) => !s.busy))) { if (exited) throw ffFail(); await Promise.race([new Promise((r) => { freed = r; }), closed]); }
+      await pics.pull(slot.buf); if (exited) throw ffFail(); slot.busy = true; proc.stdin.write(Buffer.from(slot.buf.buffer), () => { slot.busy = false; freed?.(); });
+      job.done = ++sent; if (sent % 4 && sent < total) return;
+      const rfps = sent / ((performance.now() - t0) / 1000); ui?.set(sent / total, `Frame ${sent} / ${total} · ${rfps.toFixed(1)} fps · ${L('Rest', 'ETA')} ${Math.ceil((total - sent) / rfps)}s`); bus.emit('export:progress', sent / total);
+    };
     for (let f = 0; f < total; f++) {
       if (abort.signal.aborted) throw new Error(L('Export abgebrochen', 'Export cancelled'));
       if (exited) throw ffFail();
       const t = rs + f / fps;
-      await prov.prepare(t);
+      await prov.prepare(t, f);
       const target = comp.renderFrame(P, t, prov, { toScreen: false });
-      let slot = pool.find((s) => !s.busy);
-      while (!slot) { if (exited) throw ffFail(); await new Promise((r) => setTimeout(r, 1)); slot = pool.find((s) => !s.busy); }
-      comp.readPixels(target, slot.buf);
+      pics.push(target); if (ui && f % 24 === 0) { comp.show(target); ui.pic(canvas); }
       comp.free(target);
-      slot.busy = true;
-      const ok = proc.stdin.write(Buffer.from(slot.buf.buffer), () => { slot.busy = false; });
-      if (!ok) { await Promise.race([new Promise((r) => proc.stdin.once('drain', r)), closed]); if (exited) throw ffFail(); }
-      job.done = f + 1;
-      if (f % 4 === 0 || f === total - 1) {
-        const el2 = (performance.now() - t0) / 1000; const rfps = (f + 1) / el2; const eta = (total - f - 1) / rfps;
-        ui?.set((f + 1) / total, `Frame ${f + 1} / ${total} · ${rfps.toFixed(1)} fps · ${L('Rest', 'ETA')} ${Math.ceil(eta)}s`, f % 24 === 0 ? canvas : null);
-        bus.emit('export:progress', (f + 1) / total);
-        await new Promise((r) => setTimeout(r, 0));
-      }
+      if (pics.length > 2) await send(); else await breathe();
     }
+    while (pics.length) await send();
     proc.stdin.end();
     const code = await closed;
     if (code !== 0) throw ffFail();
     const file = await putInPlace(part, out);
     const size = fs.statSync(file).size;
     ui?.done(L(`Fertig: ${path.basename(file)} (${fmtBytes(size)}) in ${((performance.now() - t0) / 1000).toFixed(1)}s`, `Done: ${path.basename(file)} (${fmtBytes(size)})`));
-    toast(L('Export fertig: ', 'Export done: ') + file, 'ok', 6000);
+    const dark = [...new Set([...holes, ...prov.gaps])], names = dark.slice(0, 3).join(', ') + (dark.length > 3 ? ' …' : '');
+    toast((dark.length ? L(`Export fertig, aber mit schwarzen Stellen (${names} fehlt oder ist kaputt): `, `Export done, but with black places (${names} missing or damaged): `) : L('Export fertig: ', 'Export done: ')) + file, dark.length ? 'err' : 'ok', silent ? 6000 : 12000, silent ? null : { label: L('Edit fertig…', 'Edit done…'), run: () => import('./tidy.js').then((x) => x.openTidy()) });
     bus.emit('export:done', file);
     if (settings.copyToDesktop !== false && !o.noDesktopCopy) { try { const desk = paths.desktop; if (path.resolve(path.dirname(file)).toLowerCase() !== path.resolve(desk).toLowerCase()) await fs.promises.copyFile(file, path.join(desk, path.basename(file))); } catch (e) { console.warn('desktop copy', e); toast(L('Kopie auf den Desktop ging nicht (Datei noch offen?)', 'Could not copy to the desktop (file still open?)'), 'err'); } }
     if (o.openAfter) ipcRenderer.invoke('shell:show', file);
@@ -437,7 +484,8 @@ function progressUI(out, onCancel) {
       { label: L('Abbrechen', 'Cancel'), onClick: () => { if (!finished) onCancel(); return true; } },
     ] });
   return {
-    set(p, t, cv) { bar.style.width = (p * 100).toFixed(1) + '%'; txt.textContent = t; if (cv) { const g = thumb.getContext('2d'); thumb.height = Math.round(480 * cv.height / cv.width); g.drawImage(cv, 0, 0, thumb.width, thumb.height); } },
+    set(p, t) { bar.style.width = (p * 100).toFixed(1) + '%'; txt.textContent = t; },
+    pic(cv) { const h = Math.round(480 * cv.height / cv.width); if (thumb.height !== h) thumb.height = h; thumb.getContext('2d').drawImage(cv, 0, 0, thumb.width, thumb.height); },
     done(t) { finished = true; bar.style.width = '100%'; txt.textContent = t; setTimeout(() => m.close(), 1500); },
     fail(t) { finished = true; txt.textContent = '✕ ' + t; txt.style.color = 'var(--err)'; },
   };

@@ -28,7 +28,7 @@ function reader(file, start, dur, w, h, fps, extraVf = '') {
   if (dur && extraVf.includes('reverse')) args.push('-t', String(dur)); // reverse needs a bounded INPUT (else it buffers to EOF)
   args.push('-i', file);
   if (dur && !extraVf.includes('reverse')) args.push('-t', String(dur));
-  args.push('-an', '-vf', `fps=${fps}${w ? `,scale=${w}:${h}:flags=bicubic` : ''}${extraVf}`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1');
+  args.push('-an', '-vf', `fps=${fps},scale=${w || 'iw'}:${h || 'ih'}${cfg.toRgb || ':flags=bicubic'}${extraVf}`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1');
   const p = spawn(FF, args, { windowsHide: true });
   const fsz = w * h * 4; let bufs = [], len = 0, waiters = [], ended = false;
   p.stdout.on('data', (d) => { bufs.push(d); len += d.length; if (len > fsz * 4) p.stdout.pause(); waiters.splice(0).forEach((f) => f()); });
@@ -44,6 +44,7 @@ function reader(file, start, dur, w, h, fps, extraVf = '') {
 function writer(out, w, h, fps, { alpha = false, audioFrom = null, start = 0, dur = 0, crf = 16 } = {}) {
   const args = ['-hide_banner', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${w}x${h}`, '-r', String(fps), '-i', 'pipe:0'];
   if (audioFrom && !alpha) { if (start) args.push('-ss', String(start)); args.push('-i', audioFrom); if (dur) args.push('-t', String(dur)); args.push('-map', '0:v', '-map', '1:a?', '-c:a', 'aac', '-b:a', '256k', '-shortest'); }
+  if (cfg.fromRgb) args.push('-vf', cfg.fromRgb[alpha ? 1 : 0]); // exact BT.709 numbers, labelled as such
   if (alpha) args.push('-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-b:v', '0', '-crf', '24', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4');
   else args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
   args.push(out);

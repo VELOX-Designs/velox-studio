@@ -5,6 +5,7 @@ import { settings, paths, addRecent, writeFileSafe } from './settings.js';
 import { L } from './i18n.js';
 import { registerCommands } from './commands.js';
 import { ensureMediaCaches, samePath } from './media.js';
+import { healMedia, searchMoved, linkMoved, refreshMedia, rememberFolder, usedMedia } from './findmedia.js';
 import { modal, toast, confirmBox } from '../ui/dialogs.js';
 const { ipcRenderer } = require('electron');
 const fs = require('fs');
@@ -71,18 +72,26 @@ async function confirmDiscard() {
 }
 export { confirmDiscard };
 
-function checkMissingMedia() {
-  const missing = store.p.media.filter((m) => !fs.existsSync(m.path));
-  if (!missing.length) return;
-  modal({ title: L('Fehlende Medien', 'Missing media'), body: el('div', { style: { maxWidth: '560px' } }, el('p', {}, L(`${missing.length} Datei(en) nicht gefunden. Ordner wählen, in dem gesucht werden soll:`, `${missing.length} file(s) not found. Choose a folder to search:`)),
-    el('div', { class: 'muted', style: { maxHeight: '160px', overflow: 'auto' } }, ...missing.map((m) => el('div', {}, m.path)))),
-    buttons: [{ label: L('Später', 'Later'), value: null }, { label: L('Ordner durchsuchen…', 'Search folder…'), cls: 'primary', onClick: async () => {
-      const r = await ipcRenderer.invoke('dialog:open', { properties: ['openDirectory'] }); if (r.canceled) return false;
-      const index = new Map(); const walk = (d, depth = 0) => { if (depth > 5) return; for (const f of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, f.name); if (f.isDirectory()) walk(p, depth + 1); else index.set(f.name.toLowerCase(), p); } };
-      try { walk(r.filePaths[0]); } catch {}
-      let n = 0; store.edit('Neu verknüpfen', () => { for (const m of missing) { const p = index.get(path.basename(m.path).toLowerCase()); if (p) { m.path = p; m.proxyPath = null; n++; } } });
-      toast(L(`${n} von ${missing.length} Dateien neu verknüpft`, `${n} of ${missing.length} relinked`), n ? 'ok' : 'err'); ensureMediaCaches();
-    } }] });
+// moved clips are linked again without a word, only what cannot be found is asked for
+function checkMissingMedia() { healMedia().then((r) => (r.missing.length || r.other.length) && askMissing(r)).catch((e) => console.error('healMedia', e)); }
+let asking = null;
+export function askMissing({ missing, other }) {
+  const used = usedMedia(); missing = missing.filter((m) => used.has(m.id)); other = other.filter((m) => used.has(m.id)); if (!missing.length && !other.length) return; asking?.close();
+  const sec = (x) => (x || 0).toFixed(1).replace('.', L(',', '.')) + ' s', line = (m, t) => el('div', { style: { padding: '4px 0', borderBottom: '1px solid var(--line)' } }, el('b', {}, m.name), el('div', { class: 'muted', style: { fontSize: '11.5px' } }, t));
+  const box = (title, list, f) => (list.length ? el('div', { style: { marginBottom: '12px' } }, el('p', {}, title), el('div', { style: { maxHeight: '190px', overflow: 'auto', userSelect: 'text' } }, ...list.map((m) => line(m, f(m))))) : null);
+  asking = modal({ title: L('Clips fehlen', 'Clips are missing'), width: 600, onClose: () => { asking = null; }, body: el('div', {},
+    box(L(`${missing.length === 1 ? 'Ein Clip wurde' : missing.length + ' Clips wurden'} auf keinem Laufwerk gefunden:`, `${missing.length} clip(s) not found on any drive:`), missing, (m) => m.path),
+    box(L('Unter diesem Namen liegt jetzt ein anderer Clip, der alte wurde nicht gefunden:', 'This name now holds a different clip, the old one was not found:'), other, (m) => L(`${m.path} – gebraucht wird der Clip mit ${sec(m.duration)}`, `${m.path} – the clip with ${sec(m.duration)} is needed`)),
+    el('p', { class: 'muted' }, L('Liegen sie in einem anderen Ordner? VELOX merkt ihn sich für die nächsten Projekte.', 'Are they in another folder? VELOX remembers it for the next projects.'))),
+    buttons: [{ label: L('Später', 'Later'), value: null }, other.length ? { label: L('Neue Clips nehmen', 'Use the new clips'), onClick: async () => { for (const m of other) await refreshMedia(m); toast(L('Neue Clips übernommen – Schnitte bitte prüfen', 'New clips taken over – please check the cuts'), 'ok', 5000); } } : null,
+      { label: L('Ordner durchsuchen…', 'Search folder…'), cls: 'primary', onClick: async () => {
+        const r = await ipcRenderer.invoke('dialog:open', { properties: ['openDirectory'] }); if (r.canceled) return false; const dir = r.filePaths[0], list = [...missing, ...other], found = await searchMoved(list, { folders: [dir] });
+        // chosen by hand: a file with the right name is taken even when it is a different version, but VELOX says so
+        const odd = missing.filter((m) => !found.has(m.id)), byName = new Map(); if (odd.length) { const walk = (d, n = 0) => { let l = []; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch {} for (const f of l) { const p = path.join(d, f.name); if (f.isDirectory()) { if (n < 6) walk(p, n + 1); } else if (!byName.has(f.name.toLowerCase())) byName.set(f.name.toLowerCase(), p); } }; walk(dir); }
+        const other2 = odd.filter((m) => byName.has(path.basename(m.path).toLowerCase())); for (const m of other2) found.set(m.id, { file: byName.get(path.basename(m.path).toLowerCase()), key: null });
+        const n = linkMoved(found); if (n) rememberFolder(dir); for (const m of other2) await refreshMedia(m, { quiet: true });
+        toast(L(`${n} von ${list.length} Dateien neu verknüpft`, `${n} of ${list.length} relinked`) + (other2.length ? L(` – ${other2.length} davon mit anderer Länge, bitte prüfen`, ` – ${other2.length} with a different length, please check`) : ''), n ? 'ok' : 'err', 6000);
+      } }].filter(Boolean) });
 }
 
 // ------------------------------------------------------------------ autosave & recovery
@@ -126,7 +135,7 @@ export async function checkRecovery() {
   if (!ok) return done(false);
   const fp = raw.__filePath || null; delete raw.__filePath;
   store.load(raw, fp); store.dirty = true;
-  ensureMediaCaches();
+  ensureMediaCaches(); checkMissingMedia();
   toast(L('Projekt wiederhergestellt', 'Project restored'), 'ok');
   return done(true);
 }
@@ -204,6 +213,6 @@ registerCommands([
     const other = repairProject(JSON.parse(fs.readFileSync(file, 'utf8')));
     for (const m of other.media) if (m.relative || !path.isAbsolute(m.path)) { m.path = path.join(path.dirname(file), m.path); m.relative = false; }
     store.edit('Projekt importieren', (p) => mergeProject(p, other, store.duration()));
-    ensureMediaCaches(); bus.emit('sequences');
+    ensureMediaCaches(); checkMissingMedia(); bus.emit('sequences');
   } },
 ]);

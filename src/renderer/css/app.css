@@ -445,3 +445,14 @@ input[type=range]::-webkit-slider-thumb { background: #fff; }
 .sh-play { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; } .sh-play.on { opacity: 1; }
 .sh-add { position: absolute; right: 4px; top: 4px; width: 22px; height: 22px; border-radius: 6px; border: 0; background: var(--ac); color: #041316; font-size: 16px; line-height: 20px; cursor: pointer; opacity: 0; z-index: 2; } .sh-card:hover .sh-add { opacity: 1; }
 .ss-panel .ec-item.on small { color: var(--tx1); }
+/* Edit fertig (tidy the clips away) */
+.tidy-list { max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg0); }
+.tidy-row { display: grid; grid-template-columns: 18px minmax(110px, auto) 1fr auto; gap: 10px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--line); cursor: pointer; } .tidy-row:last-child { border-bottom: 0; } .tidy-row:hover { background: var(--bg2); }
+.tidy-row .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; } .tidy-row > span:last-child { font-variant-numeric: tabular-nums; color: var(--tx1); }
+/* Clip-Wächter (clip watcher): new recordings on the start screen and in the tab Shots */
+.cw-box { background: var(--bg1); border: 1px solid var(--line2); border-radius: 9px; overflow: hidden; } #panel-left .cw-box { margin: 4px 8px 8px; } #home-clips { margin-bottom: 30px; max-width: 760px; } #home-clips .btn { margin-top: 12px; }
+.cw-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.cw-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px; border-bottom: 1px solid var(--line); } .cw-row:last-child { border-bottom: 0; } .cw-row > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--tx3); align-self: center; }
+.cw-row b { flex: none; font-weight: 600; } .cw-row span { flex: 1; color: var(--tx1); line-height: 1.4; } .cw-row em { flex: none; font-style: normal; color: var(--tx2); font-variant-numeric: tabular-nums; } .cw-row .icon-btn { flex: none; align-self: center; } .cw-row.wait span { color: var(--tx2); } .cw-row.wait > i { animation: cwpulse 1.2s ease-in-out infinite alternate; }
+@keyframes cwpulse { from { opacity: .25; } to { opacity: 1; background: var(--ac); } }
+.cw-dirs { font-size: 12px; line-height: 1.6; color: var(--tx1); min-width: 0; } .cw-dirs > div:not(.row) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; } .cw-dirs .row { display: flex; gap: 6px; margin-top: 4px; }

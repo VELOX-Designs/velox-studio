@@ -4,6 +4,7 @@ import { FFMPEG, cacheDir, cacheKey } from '../core/ffmpeg.js';
 import { writeFileSafe } from '../core/settings.js';
 import { ShotMeter, SW, SH, SFPS, judge } from './shotcore.js';
 const { spawn } = require('child_process');
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 
@@ -14,12 +15,12 @@ const keyOf = (m, w) => `${cacheKey(m.path)}_v${VER}${(m.duration || 0) > LONG ?
 const fileOf = (key) => path.join(cacheDir('shots'), key + '.json');
 export const shotKey = (m, from, to) => keyOf(m, mapWindow(m, from, to)); // clips with the same key share one measurement
 
-// { a, b, segs:[{a,b,pa,pb,vx,vy,z,sp,spMax,jerk,still,luma,flags,dir}], luma:[every 0.1 s] }; whole = measure everything
+// { a, b, segs:[{a,b,pa,pb,vx,vy,z,sp,spMax,jerk,still,luma,flags,dir}], luma:[every 0.1 s] }; whole = measure everything, low = only with computing time nobody else wants
 export function shotMap(m, o = {}) {
   // somebody else started this measurement and cancelled it: start it again for us
   return measure(m, o).catch((e) => { if (e.message !== 'abgebrochen' || o.signal?.aborted) throw e; return measure(m, o); });
 }
-function measure(m, { from = 0, to = 0, whole = false, onProgress, signal } = {}) {
+function measure(m, { from = 0, to = 0, whole = false, low = false, onProgress, signal } = {}) {
   const w = whole ? [0, m.duration || 0] : mapWindow(m, from, to), key = whole && (m.duration || 0) > LONG ? `${cacheKey(m.path)}_v${VER}_all` : keyOf(m, w);
   if (mem.has(key)) return mem.get(key);
   const job = (async () => {
@@ -27,7 +28,7 @@ function measure(m, { from = 0, to = 0, whole = false, onProgress, signal } = {}
     const proxy = m.proxyPath && fs.existsSync(m.proxyPath); const src = proxy ? m.proxyPath : m.path; const F = SW * SH, len = w[1] - w[0];
     const meter = new ShotMeter(w[0], m.width && m.height ? (m.height / m.width) / (SH / SW) : 1);
     await new Promise((resolve, reject) => {
-      const p = spawn(FFMPEG, ['-hide_banner', '-v', 'error', ...(proxy ? [] : ['-skip_loop_filter', 'all']), ...(w[0] ? ['-ss', String(w[0])] : []), '-i', src, ...(len > 0 ? ['-t', String(len)] : []), '-an', '-sn', '-vf', `fps=${SFPS},scale=${SW}:${SH}:flags=area,format=gray`, '-f', 'rawvideo', 'pipe:1'], { windowsHide: true });
+      const p = spawn(FFMPEG, ['-hide_banner', '-v', 'error', ...(proxy ? [] : ['-skip_loop_filter', 'all']), ...(w[0] ? ['-ss', String(w[0])] : []), '-i', src, ...(len > 0 ? ['-t', String(len)] : []), '-an', '-sn', '-vf', `fps=${SFPS},scale=${SW}:${SH}:flags=area,format=gray`, '-f', 'rawvideo', 'pipe:1'], { windowsHide: true }); if (low) try { os.setPriority(p.pid, os.constants.priority.PRIORITY_LOW); } catch {}
       let rest = null, err = ''; const stop = () => { try { p.kill('SIGKILL'); } catch {} }; signal?.addEventListener('abort', stop);
       p.stderr.on('data', (d) => { err = (err + d).slice(-600); });
       p.stdout.on('data', (d) => {
@@ -56,4 +57,5 @@ export function shotOf(c, map) {
   return { i, seg: map.segs[i], a, b, luma: L.length ? L.reduce((x, y) => x + y, 0) / L.length : map.segs[i]?.luma ?? 128 };
 }
 // exports of the Rockstar Editor (WR Automate / own renders): their camera segments start and end with a jerk
-export const isEditorExport = (m) => /wr[ _-]?exports?|rockstar/i.test(m?.path || '') || /^(wr|re)[ _-]/i.test(m?.name || '');
+// (`editor` = it lay in such a folder before it was moved)
+export const isEditorExport = (m) => !!m?.editor || /wr[ _-]?exports?|rockstar/i.test(m?.path || '') || /^(wr|re)[ _-]/i.test(m?.name || '');

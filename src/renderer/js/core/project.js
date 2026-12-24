@@ -103,6 +103,8 @@ export function sourceTime(clip, lt) {
   return clip.in + off;
 }
 export const clipEnd = (c) => c.start + c.dur;
+// Starts and ends are sums of many lengths and off by a hair. Whatever asks "has it begun?" adds this first, otherwise a cut comes one picture late (or leaves a black one).
+export const SLACK = 1e-3;
 
 // every sound heard on a timeline: its audio clips + the sound inside nested (compound) clips, mapped to timeline time.
 // Nested ones carry their own track settings in `_track`. Multicam keeps its sound as a separate clip already.

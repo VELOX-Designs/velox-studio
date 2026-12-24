@@ -12,6 +12,7 @@ import { DIRS } from '../ai/shots.js';
 import { shotMap, isEditorExport } from '../ai/shotmap.js';
 import { usedIn, shotsOf, pieceOf, clipShots, whyText } from '../ai/clipclean.js';
 import { contextMenu, toast } from './dialogs.js';
+import { newClipsBox } from './clipwatch.js';
 const fs = require('fs');
 const path = require('path');
 
@@ -55,7 +56,8 @@ export function shotsTab(body) {
   for (const k of [...sel.keys()]) if (!list.some((x) => x.m.id === sel.get(k).m.id)) sel.delete(k);
   body.append(el('div', { class: 'lib-toolbar sh-bar1' }, chip('ok', L('Sauber', 'Clean')), chip('free', L('Noch frei', 'Unused')), chip('bad', L('Aussortiert', 'Sorted out')), el('span', { class: 'spacer' }),
     el('button', { class: 'icon-btn', title: L('Ausgewählte Shots an den Schnitt anhängen (vor das Outro)', 'Add the selected shots behind the last one (in front of the end card)'), onclick: () => put([...sel.values()]) }, '⤓')));
-  if (!list.length) { body.append(el('div', { class: 'drop-hint' }, el('b', {}, L('Noch keine Aufnahmen', 'No recordings yet')), L('Zieh deine WR Exports hierher. VELOX zerlegt sie in ihre Kamera-Shots, schneidet die ruckelnden Ränder weg und sortiert Stillstand und verrissene Schwenks aus.', 'Drop your exports here. VELOX cuts them into camera shots, trims the jerky edges and sorts out standstill and whip pans.'))); return; }
+  const fresh = newClipsBox(); if (fresh) body.append(fresh);
+  if (!list.length) { if (!fresh) body.append(el('div', { class: 'drop-hint' }, el('b', {}, L('Noch keine Aufnahmen', 'No recordings yet')), L('Zieh deine WR Exports hierher. VELOX zerlegt sie in ihre Kamera-Shots, schneidet die ruckelnden Ränder weg und sortiert Stillstand und verrissene Schwenks aus.', 'Drop your exports here. VELOX cuts them into camera shots, trims the jerky edges and sorts out standstill and whip pans.'))); return; }
   for (const x of list) body.append(section(x));
   if (exp.length && rest) body.append(el('div', { class: 'sh-more' }, el('span', { class: 'folder-chip' + (others ? ' active' : ''), onclick: () => { others = !others; bus.emit('shots'); } }, L(`auch andere Videos (${rest})`, `other videos too (${rest})`))));
   body.append(el('div', { class: 'muted sh-help' }, L('Drüberfahren spielt den Shot. Ziehen oder + legt ihn ohne die ruckelnden Ränder in den Edit. Orange = schon benutzt.', 'Hover to play. Drag or + adds the shot without its jerky edges. Orange = already used.')));

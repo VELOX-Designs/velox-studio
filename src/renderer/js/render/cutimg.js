@@ -1,6 +1,6 @@
 // Image assets of the "Selbst gemacht" tools (cutouts, clean plates). Kept as PNG files, decoded once, uploaded per
 // compositor. Preview: async load + redraw when ready. Export: preloadCutImages(P) is awaited before every frame batch.
-import { bus } from '../core/util.js';
+import { bus, fileUrl } from '../core/util.js';
 const cache = new Map(); // file -> { img, ready, p }
 
 function load(file) {
@@ -9,7 +9,7 @@ function load(file) {
     const img = new Image(); img.decoding = 'async';
     e = { img, ready: false };
     e.p = new Promise((res) => { img.onload = () => { e.ready = true; res(img); bus.emit('time'); }; img.onerror = () => { console.warn('cut image missing', file); res(null); }; });
-    img.src = 'file:///' + file.replace(/\\/g, '/') + '?v=' + (cutVersion.get(file) || 0);
+    img.src = fileUrl(file) + '?v=' + (cutVersion.get(file) || 0);
     cache.set(file, e);
   }
   return e;

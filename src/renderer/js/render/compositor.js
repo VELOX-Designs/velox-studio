@@ -15,9 +15,10 @@ import './effects4.js';
 import { ShapeRenderer } from './shapes.js';
 import { TextRenderer } from './text.js';
 import { evalParam } from '../core/keyframes.js';
-import { clipEnd, sourceTime, trWindow } from '../core/project.js';
+import { clipEnd, sourceTime, trWindow, speedAt, avgSpeed, SLACK } from '../core/project.js';
 import { nestedProject } from '../core/sequences.js';
 import { hexToRgb } from '../core/util.js';
+import { fromYuv } from './yuv.js';
 const fs = require('fs');
 
 // ------------------------------------------------------------------ 3D camera
@@ -40,7 +41,7 @@ export function trUniforms(tr, p, side = 0) {
 // ------------------------------------------------------------------ scene description
 export function activeVisualLayers(p, t) {
   const layers = [];
-  const vtracks = p.tracks.filter((tr) => tr.kind === 'video');
+  const vtracks = p.tracks.filter((tr) => tr.kind === 'video'), now = t + SLACK;
   for (const tr of vtracks) {
     if (tr.hidden) continue;
     const clips = p.clips.filter((c) => c.trackId === tr.id && !c.off);
@@ -52,17 +53,17 @@ export function activeVisualLayers(p, t) {
       let [w0, w1] = trWindow(x, a, b);
       const xd = TRANSITIONS[x.type]; const fps = p.settings?.fps || 30;
       if (xd?.frameShift) { const sh = xd.frameShift / fps; w0 -= sh; w1 -= sh; } // Wipp V2: frame-exact window (see transitions.js)
-      if (t >= w0 && t < w1) {
-        const L = { kind: 'transition', tr: x, track: tr, a, b, ltA: t - a.start, ltB: t - b.start, p: (t - w0) / Math.max(1e-6, w1 - w0) };
+      if (now >= w0 && now < w1) {
+        const L = { kind: 'transition', tr: x, track: tr, a, b, ltA: t - a.start, ltB: t - b.start, p: Math.max(0, (t - w0) / Math.max(1e-6, w1 - w0)) };
         if (xd?.wipp === 2) L.side = t < clipEnd(a) - 0.5 / fps ? 0 : 1; // A or B by time, never mixed
         layers.push(L);
         handled = true; break;
       }
     }
     if (handled) continue;
-    const c = clips.find((c) => t >= c.start && t < clipEnd(c));
+    const c = clips.find((c) => now >= c.start && now < clipEnd(c));
     if (!c) continue;
-    layers.push({ kind: c.type === 'adjust' ? 'adjust' : 'clip', clip: c, track: tr, lt: t - c.start });
+    layers.push({ kind: c.type === 'adjust' ? 'adjust' : 'clip', clip: c, track: tr, lt: Math.max(0, t - c.start) });
   }
   return layers;
 }
@@ -75,10 +76,22 @@ export function neededClips(p, t, depth = 0) {
   }
   const res = [];
   for (const x of out) {
-    if ((x.clip.type === 'compound' || x.clip.type === 'multicam') && depth < 4) { const np = nestedProject(p, x.clip); if (np) res.push(...neededClips(np, sourceTime(x.clip, x.lt), depth + 1)); }
+    if ((x.clip.type === 'compound' || x.clip.type === 'multicam') && depth < 4) { const np = nestedProject(p, x.clip); const k = speedAt(x.clip, Math.min(1, Math.max(0, x.lt / x.clip.dur))); if (np) for (const n of neededClips(np, sourceTime(x.clip, x.lt), depth + 1)) res.push({ ...n, k: (n.k || 1) * k }); } // k: how fast the clips around it run
     else if (x.clip.type === 'video' || x.clip.type === 'image') res.push(x);
   }
   return res;
+}
+// video clips that appear between t0 and t1, those inside nested clips included: [clip, when, its own time at that moment, how fast the clips around it run]
+export function comingClips(p, t0, t1, from = -Infinity, at = (x) => x, k = 1, depth = 0) {
+  const out = [];
+  for (const c of p.clips) {
+    const nest = c.type === 'compound' || c.type === 'multicam'; if (c.off || !(nest || c.type === 'video') || at(clipEnd(c)) <= t0 || at(c.start) > t1 + 4) continue; // 4: a long transition shows it earlier
+    let s = c.start; const tr = p.transitions.find((x) => x.b === c.id), a = tr && p.clips.find((x) => x.id === tr.a); if (a) s = Math.min(s, trWindow(tr, a, c)[0]);
+    const when = Math.max(from, at(s)); if (when >= t1 || p.tracks.find((x) => x.id === c.trackId)?.hidden) continue; const lt = s - c.start + (when - at(s)) * k;
+    if (!nest) { if (when > t0) out.push([c, when, lt, k]); continue; }
+    const np = depth < 4 && nestedProject(p, c), sp = avgSpeed(c); if (np) out.push(...comingClips(np, t0, t1, when, (x) => at(c.start + (x - c.in) / sp), k * sp, depth + 1));
+  }
+  return out;
 }
 
 // evaluate transform incl. effect modifiers
@@ -192,11 +205,11 @@ export class Compositor {
     if (img == null) return e ? e.tex : null; // hold last frame
     if (!e) { e = { tex: this.g.newTexture(0, 0), ver: null }; this.texCache.set(key, e); }
     if (e.ver !== version || version === undefined) {
-      try { this.g.upload(e.tex, img, w, h); e.ver = version; } catch (err) { console.warn('upload', err); return null; }
+      try { if (img.yuv) fromYuv(this, e, img); else this.g.upload(e.tex, img, w, h); e.ver = version; } catch (err) { console.warn('upload', err); return null; }
     }
     return e.tex;
   }
-  dropTexture(key) { const e = this.texCache.get(key); if (e) { this.g.gl.deleteTexture(e.tex.tex); this.texCache.delete(key); } }
+  dropTexture(key) { const e = this.texCache.get(key); if (e) { this.g.gl.deleteTexture(e.tex.tex); if (e.tex.fb) this.g.gl.deleteFramebuffer(e.tex.fb); this.texCache.delete(key); } }
   curveTexture(params) {
     const key = JSON.stringify([params.master, params.r, params.g, params.b]);
     let t = this.curveCache.get(key); if (t) return t;
@@ -375,6 +388,7 @@ export class Compositor {
     return true;
   }
   emptyLayer() { const t = this.temp(); this.g.clear(t); return t; }
+  show(target) { this.pass('copy', FS_COPY, target, null); } // on the visible canvas
   // read final frame pixels (RGBA, bottom-up)
   readPixels(target, out) {
     const gl = this.g.gl;

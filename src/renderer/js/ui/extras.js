@@ -10,6 +10,7 @@ import { startExport, EXPORT_PRESETS } from './exporter.js';
 import { seqData, allSeqs, ensureSeqs, newSeq } from '../core/sequences.js';
 import { importFiles, placeMedia, freeVideoTrack } from '../core/media.js';
 import { run as ff, cacheDir, probe } from '../core/ffmpeg.js';
+import { pictureInfo, toRgb } from '../core/framereader.js';
 import { defineEffect, defaultParams } from '../render/effects.js';
 import { loudnessCurve, detectScenes } from '../ai/tools.js';
 const { ipcRenderer } = require('electron');
@@ -264,7 +265,7 @@ async function frameStats(c) {
   const m = store.media(c.mediaId); const lt = clamp(store.time - c.start, 0, c.dur);
   const { sourceTime } = await import('../core/project.js');
   const tmp = path.join(cacheDir('tmp'), 'cm_' + c.id + '.raw');
-  await ff(['-ss', String(m.type === 'image' ? 0 : sourceTime(c, store.time >= c.start && store.time < clipEnd(c) ? lt : c.dur / 2)), '-i', m.path, '-frames:v', '1', '-vf', 'scale=96:54', '-f', 'rawvideo', '-pix_fmt', 'rgb24', tmp]);
+  await ff(['-ss', String(m.type === 'image' ? 0 : sourceTime(c, store.time >= c.start && store.time < clipEnd(c) ? lt : c.dur / 2)), '-i', m.path, '-frames:v', '1', '-vf', 'scale=96:54' + toRgb(await pictureInfo(m.path)), '-f', 'rawvideo', '-pix_fmt', 'rgb24', tmp]);
   const b = fs.readFileSync(tmp); const n = b.length / 3; const mean = [0, 0, 0], sq = [0, 0, 0];
   for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const v = b[i * 3 + k] / 255; mean[k] += v; sq[k] += v * v; }
   return { mean: mean.map((v) => v / n), std: sq.map((v, k) => Math.max(0.02, Math.sqrt(v / n - (mean[k] / n) ** 2))) };

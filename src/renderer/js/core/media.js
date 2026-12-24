@@ -76,6 +76,11 @@ export async function importFiles(files, folderId = 'root') {
   return added;
 }
 
+// a clip that comes in by itself (clip watcher): no undo step of its own, and undoing something else does not take it out again
+export function addMediaQuietly(m) {
+  const j = JSON.stringify(m); for (const s of [...store.undoStack, ...store.redoStack, store._pending]) if (s) s.data = s.data.replace(/"media":\[(\]?)/, (_, end) => `"media":[${j}${end || ','}`);
+  store.p.media.push(m); store.dirty = true; return m;
+}
 export function prepareMedia(m) {
   if (m.type === 'video' || m.type === 'image') {
     addJob('Thumbnail', async () => {
@@ -155,7 +160,7 @@ export async function clearCache() {
 }
 
 export function ensureMediaCaches() {
-  for (const m of store.p.media) if (!thumbs.has(m.id)) prepareMedia(m);
+  for (const m of store.p.media) if (!thumbs.has(m.id) && fs.existsSync(m.path)) prepareMedia(m);
 }
 
 // ------------------------------------------------------------------ timeline insertion

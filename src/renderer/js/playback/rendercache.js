@@ -3,7 +3,7 @@
 // Playback shows cached frames instead of compositing live → smooth even with many effects / 4K.
 // Every frame carries a signature of everything visible at that moment; any edit invalidates exactly the
 // frames it touches (green bar in the timeline ruler = cached).
-import { store, clipEnd } from '../core/project.js';
+import { store, clipEnd, SLACK } from '../core/project.js';
 import { bus } from '../core/util.js';
 import { settings, setSetting } from '../core/settings.js';
 import { Compositor } from '../render/compositor.js';
@@ -73,7 +73,7 @@ class RenderCache {
   }
   sigAt(t, segs = this.segments()) {
     const l = segs.list; let lo = 0, hi = l.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (l[m].a <= t + 1e-6) lo = m; else hi = m - 1; }
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (l[m].a <= t + SLACK) lo = m; else hi = m - 1; }
     return l[lo]?.sig;
   }
   valid(fi) { const e = this.frames.get(fi); return !!e && e.sig === this.sigAt(fi / store.fps); }
@@ -151,14 +151,14 @@ class RenderCache {
     const comp = (this.comp ||= new Compositor(cv, { preserve: true }));
     comp.setSize(W, H);
     const useProxy = settings.useProxies !== false;
-    let prov = new ExportProvider(P, W, H, { proxy: useProxy });
+    let prov = new ExportProvider(P, W, H, { proxy: useProxy, comp });
     const pool = this.encoder(); const inflight = new Set();
     let done = 0, last = -2;
     try {
       if (P.clips.some((c) => c.reverse && c.type === 'video')) await prov.prepareReverse();
       for (const f of need) {
         if (job.cancelled) break;
-        if (f !== last + 1) { prov.close(); const rv = prov.reversed; prov = new ExportProvider(P, W, H, { proxy: useProxy }); prov.reversed = rv; } // jump → fresh readers
+        if (f !== last + 1) { prov.close(); const rv = prov.reversed; prov = new ExportProvider(P, W, H, { proxy: useProxy, comp }); prov.reversed = rv; } // jump → fresh readers
         last = f;
         const t = f / fps;
         await prov.prepare(t);

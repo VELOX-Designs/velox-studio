@@ -2,10 +2,11 @@
 import { el, $ } from '../core/util.js';
 import { L } from '../core/i18n.js';
 
-export function toast(msg, type = '', ms = 3200) {
-  const t = el('div', { class: 'toast ' + type }, msg);
-  $('#toast-root').appendChild(t);
-  setTimeout(() => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, ms);
+// action = { label, run }: one button inside the message
+export function toast(msg, type = '', ms = 3200, action = null) {
+  const go = () => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 300); };
+  const t = el('div', { class: 'toast ' + type }, msg, action ? el('button', { class: 'btn small', style: { marginLeft: '10px' }, onclick: () => { go(); action.run(); } }, action.label) : null);
+  $('#toast-root').appendChild(t); setTimeout(go, ms); return go;
 }
 
 export function modal({ title, body, buttons = [], width, onClose, closable = true }) {

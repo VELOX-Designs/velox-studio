@@ -4,8 +4,10 @@ const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 
-import { paths } from './settings.js';
+import { paths, writeFileSafe } from './settings.js';
+import { soundCut } from './sound.js';
 
 export let FFMPEG = 'ffmpeg';
 export let FFPROBE = 'ffprobe';
@@ -24,7 +26,7 @@ export function checkFfmpeg() {
 export function run(args, { duration = 0, onProgress, onStderr, signal } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('abgebrochen')); // cancelled between two steps
-    const proc = spawn(FFMPEG, ['-hide_banner', '-y', ...args], { windowsHide: true });
+    const proc = spawn(FFMPEG, ['-hide_banner', '-y', ...args], { windowsHide: true }); try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {} // previews and measurements never slow down the editor or a running game
     let err = '';
     proc.stderr.on('data', (d) => {
       const s = d.toString();
@@ -93,10 +95,17 @@ export function probe(file) {
   });
 }
 
+// a moved file keeps the key of its old place (moved.json: new path in lower case -> [key, size, mtimeMs, old path, new path]), so everything built for it stays valid
+let kept = null; const keptFile = () => path.join(paths.userData, 'moved.json'), keptName = (f) => path.normalize(String(f)).toLowerCase();
+function keptMap() { if (!kept) { kept = new Map(); try { kept = new Map(Object.entries(JSON.parse(fs.readFileSync(keptFile(), 'utf8')))); } catch {} } return kept; }
+export const keptKey = (file) => keptMap().get(keptName(file)) || null;
+export function keepKey(file, key, from = '') { const st = fs.statSync(file); keptMap().set(keptName(file), [key, st.size, st.mtimeMs, from, file]); try { writeFileSafe(keptFile(), JSON.stringify(Object.fromEntries(kept))); } catch (e) { console.warn('moved.json', e); } }
+export const keptFrom = (old) => [...keptMap()].filter(([, v]) => v[3] && keptName(v[3]) === keptName(old)).map(([, v]) => v[4]); // where a file from this place went
+export const keyAt = (file, st) => crypto.createHash('md5').update(file + '|' + st.size + '|' + st.mtimeMs).digest('hex').slice(0, 16);
 export function cacheKey(file) {
   let st = { size: 0, mtimeMs: 0 };
   try { st = fs.statSync(file); } catch {}
-  return crypto.createHash('md5').update(file + '|' + st.size + '|' + st.mtimeMs).digest('hex').slice(0, 16);
+  const k = keptKey(file); return k && k[1] === st.size && k[2] === st.mtimeMs ? k[0] : keyAt(file, st);
 }
 export function cacheDir(sub) {
   const d = path.join(paths.userData, 'cache', sub);
@@ -155,11 +164,7 @@ export async function makePeaks(media) {
 
 export function decodePcm(file, rate = 22050, channels = 1, start = 0, dur = 0) {
   return new Promise((resolve, reject) => {
-    const args = ['-hide_banner', '-v', 'error'];
-    if (start) args.push('-ss', String(start));
-    args.push('-i', file);
-    if (dur) args.push('-t', String(dur));
-    args.push('-vn', '-ac', String(channels), '-ar', String(rate), '-f', 'f32le', 'pipe:1');
+    const { input, filter } = soundCut(file, start, dur, rate), args = ['-hide_banner', '-v', 'error', ...input, '-map', '0:a:0', '-af', filter, '-ac', String(channels), '-ar', String(rate), '-f', 'f32le', 'pipe:1'];
     const proc = spawn(FFMPEG, args, { windowsHide: true });
     const chunks = []; let len = 0;
     proc.stdout.on('data', (d) => { chunks.push(d); len += d.length; });
@@ -247,7 +252,7 @@ export async function detectEncoders() {
   if (encCache) return encCache;
   const test = async (enc) => {
     try {
-      await run(['-f', 'lavfi', '-i', 'color=c=black:s=256x144:d=0.2', '-frames:v', '3', '-c:v', enc, '-f', 'null', '-']);
+      await run(['-f', 'lavfi', '-i', 'color=c=black:s=1280x720:d=0.2', '-frames:v', '3', '-c:v', enc, '-f', 'null', '-']); // not smaller: AMD cards refuse H.265 below 384 lines or so and AV1 below 320x240, both then counted as missing
       return true;
     } catch { return false; }
   };
@@ -258,77 +263,7 @@ export async function detectEncoders() {
   return encCache;
 }
 
-// ------------------------------------------------------------------ sequential frame reader (export)
-// Decodes a media file into RGBA frames at a fixed rate starting at `start`.
-// get(t) returns the frame nearest to source time t; seeks (restarts) on backwards jumps.
-let runs = 0;
-export class FrameReader {
-  constructor(file, { width, height, fps, start = 0, vcodec }) {
-    this.dec = vcodec !== undefined ? vpxAlpha(vcodec) : /\.webm$/i.test(file) ? ['-c:v', 'libvpx-vp9'] : []; // WebM with alpha needs libvpx; AV1/VP8 files must not get the VP9 decoder
-    this.file = file; this.w = width & ~1; this.h = height & ~1; this.fps = fps;
-    this.frameSize = this.w * this.h * 4;
-    this.start = start;
-    this.proc = null; this.buf = []; this.bufLen = 0; this.waiters = [];
-    this.index = -1; this.frame = null; this.ended = false;
-    this._spawn(start);
-  }
-  _spawn(start) {
-    this.kill();
-    this.start = Math.max(0, start); this.run = ++runs; // counting starts again with every run: run + index name one picture
-    this.index = -1; this.frame = null; this.ended = false; this.buf = []; this.bufLen = 0;
-    const args = ['-hide_banner', '-v', 'error', '-ss', this.start.toFixed(4), ...this.dec, '-i', this.file, '-an',
-      '-vf', `fps=${this.fps},scale=${this.w}:${this.h}:flags=bicubic,format=rgba`, '-f', 'rawvideo', 'pipe:1'];
-    const proc = spawn(FFMPEG, args, { windowsHide: true });
-    this.proc = proc;
-    proc.stdout.on('data', (d) => {
-      if (proc !== this.proc) return;
-      this.buf.push(d); this.bufLen += d.length;
-      if (this.bufLen > this.frameSize * 6) proc.stdout.pause();
-      this._wake();
-    });
-    proc.stdout.on('end', () => {
-      if (proc !== this.proc) return;
-      if (this.index < 0 && !this.bufLen && this.dec.length) { this.dec = []; this._spawn(this.start); return; } // the special decoder gave nothing → normal one
-      this.ended = true; this._wake();
-    });
-    proc.on('error', () => { if (proc === this.proc) { this.ended = true; this._wake(); } });
-  }
-  _wake() { const w = this.waiters; this.waiters = []; w.forEach((f) => f()); }
-  async _readFrame() {
-    while (this.bufLen < this.frameSize) {
-      if (this.ended) return null;
-      if (this.proc?.stdout.isPaused()) this.proc.stdout.resume();
-      await new Promise((r) => this.waiters.push(r));
-    }
-    const out = Buffer.allocUnsafe(this.frameSize);
-    let off = 0;
-    while (off < this.frameSize) {
-      const c = this.buf[0];
-      const need = this.frameSize - off;
-      if (c.length <= need) { c.copy(out, off); off += c.length; this.buf.shift(); }
-      else { c.copy(out, off, 0, need); this.buf[0] = c.subarray(need); off += need; }
-    }
-    this.bufLen -= this.frameSize;
-    if (this.bufLen < this.frameSize * 3 && this.proc?.stdout.isPaused()) this.proc.stdout.resume();
-    return out;
-  }
-  async get(t) {
-    t = Math.max(0, t || 0);
-    const target = Math.round((t - this.start) * this.fps);
-    if (target < this.index || target > this.index + this.fps * 4 || target < 0) {
-      this._spawn(Math.max(0, t - 0.0001));
-      return this.get(t);
-    }
-    while (this.index < target) {
-      const f = await this._readFrame();
-      if (!f) break;
-      this.frame = f; this.index++;
-    }
-    return this.frame;
-  }
-  kill() { if (this.proc) { try { this.proc.kill('SIGKILL'); } catch {} this.proc = null; } }
-}
-
+// (the reader of the export lives in framereader.js)
 export function srtTimeToSec(s) {
   const m = s.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
   if (!m) return 0;

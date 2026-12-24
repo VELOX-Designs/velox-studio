@@ -44,6 +44,7 @@ async function boot() {
   await import('./ui/feedback.js');
   await import('./ui/songswap.js');
   await import('./ui/exporter.js');
+  await import('./ui/tidy.js');
   await import('./ai/tools.js');
   await import('./ai/neural.js');
   await import('./ai/dlss5.js');
@@ -65,6 +66,7 @@ async function boot() {
   await import('./ui/audiox.js');
   await import('./ui/audiofx.js');
   await import('./ui/home.js');
+  await import('./ui/clipwatch.js');
   const extras = await import('./ui/extras.js');
   extras.applyTheme();
   const { loadPlugins } = await import('./core/plugins.js');

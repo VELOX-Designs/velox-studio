@@ -11,6 +11,7 @@ import { TRANSITIONS } from '../render/transitions.js';
 import { BUILTIN_PRESETS, VELOCITY_PRESETS } from './presets.js';
 import { apiInfo } from '../core/api.js';
 import { importDialog } from './library.js';
+import { watchSettings } from './clipwatch.js';
 const { ipcRenderer } = require('electron');
 const path = require('path');
 
@@ -18,7 +19,7 @@ const item = (id, extra = {}) => { const c = commands.get(id); return c ? { labe
 
 function menuDefs() {
   return [
-    [L('Datei', 'File'), () => [item('home'), item('newProject'), item('openProject'), item('photoMode'), item('photoFromFrame'), { label: L('Zuletzt geöffnet', 'Recent'), sub: settings.recent.length ? settings.recent.map((f) => ({ label: path.basename(f), action: () => run('openProject', { file: f }) })) : [{ label: '—', disabled: true }] }, '-', item('saveProject'), item('saveProjectAs'), item('packageProject'), item('exportProjectJson'), item('importProjectFile'), '-',
+    [L('Datei', 'File'), () => [item('home'), item('newProject'), item('newEditFromClips'), item('openProject'), item('photoMode'), item('photoFromFrame'), { label: L('Zuletzt geöffnet', 'Recent'), sub: settings.recent.length ? settings.recent.map((f) => ({ label: path.basename(f), action: () => run('openProject', { file: f }) })) : [{ label: '—', disabled: true }] }, '-', item('saveProject'), item('saveProjectAs'), item('packageProject'), item('editDone'), item('findClips'), item('clipWatchFolders'), item('exportProjectJson'), item('importProjectFile'), '-',
       { label: L('Medien importieren…', 'Import media…'), key: keyOf('importMedia'), action: () => importDialog() }, item('importSrt'), item('exportSrt'), '-', item('openEditCheck'), item('openFeedback'), item('export'), item('exportStill'), item('exportQueue'), item('brandKits'), '-', item('newSequence'), item('duplicateSequence'), item('verticalVersion'), item('saveTemplate'), item('applyTemplate'), '-', item('openVeloxFolder'), item('openSettings'), { label: L('Beenden', 'Quit'), action: () => ipcRenderer.send('win:close') }]],
     [L('Bearbeiten', 'Edit'), () => [item('undo'), item('redo'), '-', item('cut'), item('copy'), item('paste'), item('duplicate'), item('delete'), item('rippleDelete'), '-', item('selectAll'), item('selectForward'), item('deselect'), '-', item('copyEffects'), item('pasteEffects'), '-', item('closeGaps'), item('liftRange'), item('extractRange')]],
     [L('Clip', 'Clip'), () => [item('split'), item('splitAll'), item('trimStart'), item('trimEnd'), '-',
@@ -219,6 +220,7 @@ function settingsDialog() {
     ...numI('proxyAboveHeight', L('Proxy ab Höhe (px)', 'Proxy above height (px)'), 480, 8000),
     el('label', {}, L('Proxy-Auflösung', 'Proxy resolution')), proxyH,
     el('label', {}, L('Proxies in Vorschau nutzen', 'Use proxies for preview')), useProxy,
+    ...watchSettings(),
     ...chk('showWaveforms', L('Wellenformen zeigen', 'Show waveforms')),
     ...chk('showFilmstrip', L('Filmstreifen zeigen', 'Show filmstrips')),
     el('label', {}, L('Cache-Ordner', 'Cache folder')), el('button', { class: 'btn small', onclick: () => ipcRenderer.invoke('shell:open', path.join(paths.userData, 'cache')) }, L('Öffnen', 'Open')),

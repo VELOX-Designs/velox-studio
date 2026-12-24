@@ -7,6 +7,7 @@ import { registerCommands } from '../core/commands.js';
 import { modal, toast, progressModal } from '../ui/dialogs.js';
 import { pickClip, ensureModels, modelPath, runWorker, processClip } from './neural.js';
 import { run as ff, cacheDir } from '../core/ffmpeg.js';
+import { pictureInfo, toRgb } from '../core/framereader.js';
 import { NR_LEVELS, NR_SCENES, levelName } from './nrlevels.js';
 const path = require('path');
 
@@ -21,7 +22,7 @@ async function previewFrame(c, o) {
   const { sourceTime } = await import('../core/project.js');
   const st = m.type === 'image' ? 0 : sourceTime(c, Math.max(0, Math.min(c.dur - 0.01, store.time - c.start)));
   const dir = cacheDir('preview'); const inp = path.join(dir, 'nr_in_' + Date.now() + '.png'); const out = path.join(dir, 'nr_out_' + Date.now() + '.png');
-  await ff(['-ss', String(st), '-i', m.path, '-frames:v', '1', '-vf', "scale='min(1920,iw)':-2", inp]);
+  await ff(['-ss', String(st), '-i', m.path, '-frames:v', '1', '-vf', "scale='min(1920,iw)':-2" + toRgb(await pictureInfo(m.path)), inp]);
   await runWorker({ task: 'neural', input: inp, output: out, ...cfgFor(o) });
   return { inp, out, w: m.width || 16, h: m.height || 9 };
 }

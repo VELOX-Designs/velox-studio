@@ -136,7 +136,7 @@ export class GL {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
     if (src && src.data) {
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!src.clear); // pictures with see-through parts: the colours have to be weighted like those of a <video>
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, src.width, src.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, src.data);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
       t.w = src.width; t.h = src.height;

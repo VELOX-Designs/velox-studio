@@ -2,9 +2,10 @@
 // Effects are rendered with FFmpeg (rubberband etc.): baked to a cached WAV for preview,
 // and applied with the identical filter chain during export.
 import { store, clipEnd } from '../core/project.js';
-import { el, bus, clamp } from '../core/util.js';
+import { el, bus, clamp, debounce } from '../core/util.js';
 import { L, N } from '../core/i18n.js';
 import { run as ff, cacheKey, cacheDir } from '../core/ffmpeg.js';
+import { soundCut } from '../core/sound.js';
 import { run, registerCommands } from '../core/commands.js';
 import { toast } from './dialogs.js';
 const fs = require('fs');
@@ -41,22 +42,34 @@ export function audioFxChain(a = {}) {
   return f;
 }
 const baking = new Map();
+const bakedPath = (m, chain) => path.join(cacheDir('audiofx'), cacheKey(m.path) + '_' + require('crypto').createHash('md5').update(chain.join(',')).digest('hex').slice(0, 10) + '.wav');
+// the file with pitch and voice effect of this clip, if it is there already: the preview plays it, the export takes the same one
+export function bakedSound(c, m) { const chain = audioFxChain(c.audio); if (!chain.length) return null; const f = bakedPath(m, chain); return fs.existsSync(f) ? f : null; }
 export async function bakeClipAudio(c) {
   const m = store.media(c.mediaId); if (!m) return;
   const chain = audioFxChain(c.audio);
   if (!chain.length) { if (c.audio.bakedPath) { c.audio.bakedPath = null; bus.emit('changed', 'bake'); } return; }
-  const key = cacheKey(m.path) + '_' + require('crypto').createHash('md5').update(chain.join(',')).digest('hex').slice(0, 10);
-  const out = path.join(cacheDir('audiofx'), key + '.wav');
+  const out = bakedPath(m, chain);
   if (!fs.existsSync(out)) {
     if (baking.has(out)) return baking.get(out);
-    const job = ff(['-i', m.path, '-vn', '-af', `aformat=sample_rates=48000:channel_layouts=stereo,${chain.join(',')}`, '-ar', '48000', '-ac', '2', out + '.part.wav'], { duration: m.duration })
+    const { input, filter } = soundCut(m.path), job = ff([...input, '-vn', '-af', `${filter},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,${chain.join(',')}`, '-ar', '48000', '-ac', '2', out + '.part.wav'], { duration: m.duration })
       .then(() => fs.renameSync(out + '.part.wav', out)).finally(() => baking.delete(out));
     baking.set(out, job);
     toast(L('Audio-Effekt wird berechnet…', 'Rendering audio effect…'), '', 1500);
     await job;
   }
-  const cc = store.clip(c.id); if (cc) { cc.audio.bakedPath = out; bus.emit('changed', 'bake'); }
+  const cc = store.clip(c.id); if (cc && cc.audio.bakedPath !== out) { cc.audio.bakedPath = out; bus.emit('changed', 'bake'); }
 }
+// set by the API, project from another PC, cache emptied: the preview would play the plain sound, so the missing files are made
+const bakeFailed = new Set();
+const bakeMissing = debounce(() => {
+  for (const c of store.p.clips) {
+    if (c.type !== 'audio' || !c.audio) continue; const m = store.media(c.mediaId), chain = audioFxChain(c.audio); if (!m || (!chain.length && !c.audio.bakedPath)) continue;
+    const f = chain.length ? bakedPath(m, chain) : ''; if (f && (bakeFailed.has(f) || (c.audio.bakedPath === f && fs.existsSync(f)) || !fs.existsSync(m.path))) continue;
+    bakeClipAudio(c).catch((e) => { bakeFailed.add(f); toast(e.message, 'err'); });
+  }
+}, 400);
+for (const e of ['changed', 'project:loaded']) bus.on(e, (why) => { if (why !== 'live') bakeMissing(); });
 
 function audioTargets() {
   const s = store.selectedClips();

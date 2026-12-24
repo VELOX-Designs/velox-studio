@@ -53,7 +53,7 @@ export function showHome({ closable = true } = {}) {
       photoRecent(),
       el('h2', { style: { marginTop: '26px' } }, L('Zuletzt bearbeitet', 'Recent projects')),
       recent.length ? el('div', { class: 'home-grid' }, ...recent.slice(0, 12).map(card)) : el('div', { class: 'muted' }, L('Noch keine Projekte – starte oben ein neues.', 'No projects yet – start a new one above.'))));
-  document.body.appendChild(root);
+  document.body.appendChild(root); bus.emit('home');
   setTimeout(() => name.focus(), 50);
 }
 function photoRecent() {

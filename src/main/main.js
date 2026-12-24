@@ -18,6 +18,7 @@ app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,Para
 app.disableDomainBlockingFor3DAPIs();
 
 app.setPath('userData', process.env.VELOX_USERDATA || path.join(app.getPath('appData'), 'velox-studio'));
+if (app.isPackaged) app.setAppUserModelId('com.velox.studio'); // same id as the start menu entry: Windows shows notifications under the right name
 
 let win = null;
 let forceClose = false;
@@ -140,6 +141,7 @@ ipcMain.handle('shell:show', (e, p) => shell.showItemInFolder(p));
 ipcMain.handle('shell:open', (e, p) => shell.openPath(p));
 
 ipcMain.on('win:minimize', () => win.minimize());
+ipcMain.on('win:focus', () => { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }); // click on a notification
 ipcMain.on('win:maximize', () => (win.isMaximized() ? win.unmaximize() : win.maximize()));
 ipcMain.on('win:close', () => win.close());
 ipcMain.on('win:force-close', () => { forceClose = true; win.close(); });

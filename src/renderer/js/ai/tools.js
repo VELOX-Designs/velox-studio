@@ -6,6 +6,7 @@ import { L, N } from '../core/i18n.js';
 import { settings, paths, setSetting } from '../core/settings.js';
 import { registerCommands, run } from '../core/commands.js';
 import { run as ff, decodePcm, makePeaks, stabilize, parseSrt, FFMPEG, cacheKey, cacheDir } from '../core/ffmpeg.js';
+import { pictureInfo, toRgb } from '../core/framereader.js';
 import { importFiles, peaks, addTextClip, freeVideoTrack, freeAudioTrack, placeMedia, addSolidClip } from '../core/media.js';
 import { modal, toast, progressModal, promptBox, confirmBox } from '../ui/dialogs.js';
 import { defaultParams } from '../render/effects.js';
@@ -541,7 +542,7 @@ registerCommands([
     // sample border pixels of current frame to find dominant background color
     const st = sourceTime(c, Math.max(0, store.time - c.start));
     const tmp = path.join(cacheDir('tmp'), 'key.raw');
-    await ff(['-ss', String(st), '-i', m.path, '-frames:v', '1', '-vf', 'scale=64:36', '-f', 'rawvideo', '-pix_fmt', 'rgb24', tmp]);
+    await ff(['-ss', String(st), '-i', m.path, '-frames:v', '1', '-vf', 'scale=64:36' + toRgb(await pictureInfo(m.path)), '-f', 'rawvideo', '-pix_fmt', 'rgb24', tmp]);
     const b = fs.readFileSync(tmp); const acc = [0, 0, 0]; let n = 0;
     for (let y = 0; y < 36; y++) for (let x = 0; x < 64; x++) if (x < 3 || x > 60 || y < 3 || y > 32) { const i = (y * 64 + x) * 3; acc[0] += b[i]; acc[1] += b[i + 1]; acc[2] += b[i + 2]; n++; }
     const hex = '#' + acc.map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('');

@@ -6,6 +6,7 @@ import { L } from '../core/i18n.js';
 import { paths } from '../core/settings.js';
 import { registerCommands, run } from '../core/commands.js';
 import { FFMPEG, run as ff, cacheKey, cacheDir, probe } from '../core/ffmpeg.js';
+import { pictureInfo, toRgb, fromRgb } from '../core/framereader.js';
 import { importFiles, addJob } from '../core/media.js';
 import { modal, toast, progressModal, confirmBox } from '../ui/dialogs.js';
 const { spawn, execFile } = require('child_process');
@@ -115,7 +116,8 @@ export async function ensureModels(ids) {
 }
 
 // ------------------------------------------------------------------ run worker
-export function runWorker(cfg, onProgress, signal) {
+export async function runWorker(cfg, onProgress, signal) {
+  if (typeof cfg.input === 'string') cfg = { ...cfg, toRgb: toRgb(await pictureInfo(cfg.input)), fromRgb: [fromRgb(), fromRgb('yuva420p')] };
   return new Promise((resolve, reject) => {
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
     const p = spawn(process.execPath, [path.join(paths.appUnpacked || paths.appRoot, 'src', 'neural', 'worker.js'), JSON.stringify({ ffmpeg: FFMPEG, ortPath: modelPath('ort'), tokPath: path.join(paths.appUnpacked || paths.appRoot, 'node_modules', '@huggingface', 'tokenizers'), ...cfg })], { env, windowsHide: true });
@@ -223,7 +225,7 @@ async function slowmo(factor = 4, mode = 'slow') {
     if (!fs.existsSync(out)) {
       fs.rmSync(inDir, { recursive: true, force: true }); fs.rmSync(outDir, { recursive: true, force: true }); fs.mkdirSync(inDir, { recursive: true }); fs.mkdirSync(outDir, { recursive: true });
       pm.set(0.02, L('Frames extrahieren…', 'Extracting frames…'));
-      await ff(['-ss', String(start), '-t', String(dur), '-i', m.path, '-fps_mode', 'passthrough', path.join(inDir, '%08d.png')]);
+      await ff(['-ss', String(start), '-t', String(dur), '-i', m.path, '-vf', 'scale=iw:ih' + toRgb(await pictureInfo(m.path)), '-fps_mode', 'passthrough', path.join(inDir, '%08d.png')]);
       const n = fs.readdirSync(inDir).length;
       pm.set(0.1, L(`Interpoliere ${n} → ${n * factor} Frames…`, `Interpolating ${n} → ${n * factor} frames…`));
       const exe = path.join(modelPath('rife'), 'rife-ncnn-vulkan.exe');
@@ -235,7 +237,7 @@ async function slowmo(factor = 4, mode = 'slow') {
       });
       pm.set(0.92, L('Video kodieren…', 'Encoding…'));
       const fps = m.fps || 30;
-      await ff(['-framerate', String(mode === 'slow' ? fps : fps * factor), '-i', path.join(outDir, '%08d.png'), '-c:v', 'libx264', '-crf', '15', '-pix_fmt', 'yuv420p', out]);
+      await ff(['-framerate', String(mode === 'slow' ? fps : fps * factor), '-i', path.join(outDir, '%08d.png'), '-vf', fromRgb(), '-c:v', 'libx264', '-crf', '15', out]);
       fs.rmSync(inDir, { recursive: true, force: true }); fs.rmSync(outDir, { recursive: true, force: true });
     }
     const [nm] = await importFiles([out]);

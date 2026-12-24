@@ -43,7 +43,9 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | ✈ **Sturzflug in den Drop** | Objekt wird freigestellt, der echte Hintergrund weich aufgefüllt; es kippt mit der Nase nach unten, stürzt immer schneller ab, die Kamera kippt hinterher – weißer Blitz auf den Drop |
 | 💡 **Lichter gehen an** | Warme helle Lichter sind bis zum Moment aus und gehen dann mit kurzem Bloom an; Moment per Marker verschiebbar, Schwelle/Glow/Abklingzeit einstellbar |
 | 🏷 **Namens-Karte** | Standbild in Schwarz-Weiß, Person bleibt farbig mit weißem Rand, riesiger Name in Impact HINTER der Person |
-| ✅ **Edit-Check** (Strg+Umschalt+O) | Ein Klick vor dem Export, dann eine Liste mit Zeitstempeln: Schnitt neben dem Kick, Wipp vergessen, Stelle doppelt benutzt, ruckelnder Clip-Rand, Shot zu dunkel, Lücke, Outro zu lang. Klick springt hin, einfache Fehler behebt ein Knopf |
+| ✅ **Edit-Check** (Strg+Umschalt+O) | Ein Klick vor dem Export, dann eine Liste mit Zeitstempeln: Schnitt neben dem Kick, Wipp vergessen, Stelle doppelt benutzt, ruckelnder Clip-Rand, zwei Shots mit gleicher Kamerarichtung hintereinander, Zeitlupe, Shot zu dunkel, Lücke, Edit oder Outro zu lang, Ton zu leise oder zu laut. Klick springt hin, „Beheben“ schiebt, tauscht, hellt auf oder pegelt |
+| 🎮 **Clip-Wächter** | Merkt, wenn der Rockstar Editor (oder ein anderer Ordner deiner Wahl) einen Clip fertig exportiert hat, prüft ihn sofort auf schwarze, dunkle, ruckelnde und stehende Shots und sagt das Ergebnis an, solange du noch neu aufnehmen kannst. Ein Klick macht aus den neuen Clips einen Edit |
+| 📦 **Edit fertig** | Räumt die Clips eines fertigen Edits ins Archiv, jede Kopie wird mit dem Original verglichen. Sind Clips umgezogen, findet VELOX sie beim Öffnen selbst wieder, auch auf anderen Laufwerken |
 | 🎙 **Feedback-Taste** (F) | Beim Anschauen halten und reinreden: Whisper schreibt den Satz als Marker an genau diese Stelle (kurz antippen = selbst schreiben). Die Marker wandern mit ihrem Shot, Liste zum Abhaken, über die API lesbar |
 | 🔁 **Song tauschen** (Strg+Alt+N) | Neuen Song anklicken: die Schnitte wandern auf seine Kicks, der Drop bleibt auf dem Drop, Logos, Ebenen und Outro ziehen mit, die Lautstärke wird angeglichen. Nächster Song = nächster Klick |
 | 🧹 **Clip-Putzer** (Reiter „Shots“) | Zerlegt Aufnahmen in ihre Kamera-Shots, schneidet die ruckelnden Ränder weg, sortiert Stillstand, verrissene Schwenks und zu dunkle Shots aus und markiert, was schon benutzt ist. Drüberfahren spielt, Ziehen fügt ein |
@@ -66,7 +68,8 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | 💬 **Animierte Untertitel** | Whisper hört zu, jedes Wort wird im Takt animiert – 10 TikTok-Stile (Pop, Box, Karaoke, Wort für Wort, Neon …), Stil jederzeit für alle änderbar |
 | 🙈 **Zensur & Tracking-Maske** | KI findet und verfolgt **jedes Gesicht** automatisch → verpixeln, weichzeichnen oder Balken; Objekte (Kennzeichen, Logos) per Rahmen verfolgen; Maske „nur Bereich zeigen / ausschneiden“ |
 | 📷 **Foto-Modus** | Ebenen, Auswahl, Pinsel, Stempel, Text, Filter + KI: generatives Füllen/Entfernen, Motiv auswählen |
-| 📤 **Export** | 720p bis 8K, Hoch- oder Querformat, H.264/H.265/AV1/ProRes, GPU-Encoder |
+| 📤 **Export** | 720p bis 8K, Hoch- oder Querformat, H.264, H.265 und AV1 auf der Grafikkarte, dazu ProRes. 4K-Edits rund viermal so schnell wie bis 0.6, Farben genau wie in der Aufnahme |
+| 🎧 **Vorschau = Export** | Song, Bild und Klang-Effekte laufen in der Vorschau genau so wie in der fertigen Datei: Schnitte sitzen beim Anhören da, wo sie wirklich sind |
 
 <p align="center">
   <img src=".github/readme/photo.png" alt="Foto-Modus" width="49%">

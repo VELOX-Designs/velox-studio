@@ -65,23 +65,24 @@ export async function toggleVoiceover() {
   badge = el('div', { class: 'rec-badge' }, '3'); document.body.appendChild(badge);
   for (const n of ['3', '2', '1']) { badge.textContent = n; await new Promise((r) => setTimeout(r, 650)); if (stopped) { end(); toast(L('Aufnahme abgebrochen', 'Recording cancelled')); return; } }
   badge.textContent = '● REC  ' + L('(Strg+Umschalt+R = Stopp)', '(Ctrl+Shift+R = stop)');
-  const chunks = [];
+  const chunks = []; let began = 0, clock = null; // when the microphone began, and when the timeline did: what lies between is cut off, so that the voice sits where it was spoken
   const mr = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 192000 });
   mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  mr.onstart = () => { began = performance.now(); };
   mr.onstop = async () => {
-    engine.pause(); end();
+    const late = stream?.getAudioTracks()[0]?.getSettings?.().latency, lead = began && clock ? Math.min(1, Math.max(0, (clock - began) / 1000 + (late < 0.3 ? late : 0))) : 0; engine.pause(); end();
     try {
     const dir = path.join(paths.velox, 'Aufnahmen'); fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `Voiceover_${new Date().toISOString().replace(/[:.]/g, '-')}.webm`);
     const raw = file + '.roh'; fs.writeFileSync(raw, Buffer.from(await new Blob(chunks).arrayBuffer())); // the recorder writes neither length nor seek table: pack it again, sound untouched
     try { await ff(['-i', raw, '-c', 'copy', file]); fs.unlinkSync(raw); } catch (e) { console.warn('voiceover', e.message); fs.renameSync(raw, file); }
     const [m] = await importFiles([file]);
-    if (m) store.edit('Voiceover', (p) => { const tr = freeAudioTrack(p, startT, startT + m.duration); const cs = placeMedia(p, m, startT, { audioTrackId: tr.id }); cs.forEach((c) => { c.audio.voice = true; c.name = 'Voiceover'; }); store.select(cs.map((c) => c.id)); });
+    if (m) store.edit('Voiceover', (p) => { const skip = lead < m.duration - 0.3 ? lead : 0, tr = freeAudioTrack(p, startT, startT + m.duration - skip); const cs = placeMedia(p, m, startT, { audioTrackId: tr.id, inPoint: skip, outPoint: m.duration }); cs.forEach((c) => { c.audio.voice = true; c.name = 'Voiceover'; }); store.select(cs.map((c) => c.id)); });
     toast(m ? L('Voiceover aufgenommen', 'Voice-over recorded') : L('Aufnahme war leer', 'Recording was empty'), m ? 'ok' : 'err');
     } catch (e) { console.error(e); toast(L('Aufnahme konnte nicht gespeichert werden: ', 'Could not save the recording: ') + e.message, 'err'); }
   };
   mr.start(250); rec = mr;
-  engine.seek(startT); engine.play();
+  engine.seek(startT); engine.play(); const iv = setInterval(() => { if (rec !== mr || !engine.playing) clearInterval(iv); else if (engine.running) { clock = engine.playStartWall + engine.sound.screen; clearInterval(iv); } }, 20);
 }
 
 // ------------------------------------------------------------------ beat tap

@@ -5,6 +5,7 @@ import { store, clipEnd, sourceLength, repairProject } from './project.js';
 import { paths, settings } from './settings.js';
 import { importFiles, placeMedia, appendToMain, ensureMediaCaches } from './media.js';
 import { bus, deepClone } from './util.js';
+import { healMedia } from './findmedia.js';
 import { N } from './i18n.js';
 import { EFFECTS } from '../render/effects.js';
 import { TRANSITIONS } from '../render/transitions.js';
@@ -39,12 +40,13 @@ const handlers = {
   'GET /state': () => summary(),
   'GET /project': () => deepClone(store.p),
   // missing fields are filled in and broken clips dropped, exactly like opening a file (scripts write only what they need)
-  'POST /project': (b) => {
+  'POST /project': async (b) => {
     if (!b.project || typeof b.project !== 'object') throw new Error('project fehlt');
     const before = (b.project.clips || []).length;
     store.edit('API: Projekt ersetzen', (p) => { const n = repairProject({ ...p, ...b.project }); for (const k of Object.keys(p)) delete p[k]; Object.assign(p, n); });
     store.pruneSelection(); ensureMediaCaches(); bus.emit('sequences');
-    return { ok: true, clips: store.p.clips.length, dropped: Math.max(0, before - store.p.clips.length) };
+    const clips = store.p.clips.length, h = await healMedia({ quick: true }); // scripts often carry paths of clips that were tidied away since
+    return { ok: true, clips, dropped: Math.max(0, before - clips), relinked: h.found, missing: h.missing.map((m) => m.path), replaced: h.other.map((m) => m.path) };
   },
   'GET /commands': () => [...commands.values()].map((c) => ({ id: c.id, name: N(c.name), category: c.cat, key: c.key || '', args: c.args || '' })),
   'GET /catalog': () => ({
