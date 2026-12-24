@@ -390,19 +390,12 @@ async function runTranslate() {
     fs.writeFileSync(cfg.output, JSON.stringify({ fps, w, h, frames }));
     log('DONE', cfg.output); process.exit(0);
   }
-  if (cfg.task === 'dlss5') {
-    // full-res frames; SR runs on a 1/4 copy and re-invents texture detail at full size
-    while (w > 3840) { w = Math.round(w * 0.75) & ~1; h = Math.round(h * 0.75) & ~1; }
-    outW = w; outH = h; scale = 4;
-    if (cfg.detail !== false) sess = await session(cfg.models.sr);
-    if (cfg.faces !== false) { det = await session(cfg.models.yoloface); gfp = await session(cfg.models.gfpgan); }
-  }
   let sd = null, maskF = null, sdW = 0, sdH = 0;
   if (cfg.task === 'neural') {
     while (w > 3840) { w = Math.round(w * 0.75) & ~1; h = Math.round(h * 0.75) & ~1; }
     outW = w; outH = h;
     const { SD, workSize } = require('./sd.js');
-    log('PROGRESS 0', 'Neural Rendering: KI-Modell wird geladen…');
+    log('PROGRESS 0', 'KI-Modell wird geladen…');
     sd = await new SD(ort, cfg.models.sd, session).load();
     [sdW, sdH] = workSize(w, h, cfg.maxSide || (isImage ? 1024 : 768));
     if (cfg.detail !== false && cfg.models.sr && fs.existsSync(cfg.models.sr) && (w > sdW * 1.3)) sess = await session(cfg.models.sr);
@@ -414,30 +407,9 @@ async function runTranslate() {
   const rd = reader(cfg.input, isImage ? 0 : start, isImage ? 0 : dur, w, h, fps);
   const alpha = cfg.task === 'bgremove';
   const wr = isImage ? null : writer(cfg.output, outW, outH, fps, { alpha, audioFrom: cfg.input, start, dur });
-  const t0 = Date.now(); let i = 0, facesFound = 0; let prevOut = null, prevIn = null;
+  const t0 = Date.now(); let i = 0, facesFound = 0;
   for (;;) {
     let f = await rd.next(); if (!f) break;
-    if (cfg.task === 'dlss5') {
-      const S = Math.max(0, Math.min(1, cfg.strength ?? 0.6)); const orig = Buffer.from(f);
-      if (sess) {
-        const sw = Math.max(16, Math.round(w / 4)) & ~1, sh = Math.max(16, Math.round(h / 4)) & ~1;
-        let up = await esrgan(sess, resizeRGBA(f, w, h, sw, sh), sw, sh, 4, 384);
-        if (sw * 4 !== w || sh * 4 !== h) up = resizeRGBA(up, sw * 4, sh * 4, w, h);
-        // blend reconstructed detail in: high-frequency of the AI frame onto the original (keeps colours/shape)
-        const k = 0.35 + 0.65 * S;
-        for (let j = 0; j < f.length; j += 4) for (let c = 0; c < 3; c++) f[j + c] = clamp255(orig[j + c] + (up[j + c] - orig[j + c]) * k);
-      }
-      if (det) facesFound += await restoreFaces(det, gfp, f, w, h, Math.min(1, 0.4 + 0.6 * S));
-      // temporal stabilisation: where the source barely changed, keep the previous AI result (kills AI flicker)
-      if (cfg.temporal !== false && prevOut && prevIn) {
-        for (let j = 0; j < f.length; j += 4) {
-          const dIn = Math.abs(orig[j] - prevIn[j]) + Math.abs(orig[j + 1] - prevIn[j + 1]) + Math.abs(orig[j + 2] - prevIn[j + 2]);
-          const kk = dIn < 12 ? 0.55 : dIn < 30 ? 0.25 : 0;
-          if (kk) for (let c = 0; c < 3; c++) f[j + c] = f[j + c] * (1 - kk) + prevOut[j + c] * kk;
-        }
-      }
-      prevOut = Buffer.from(f); prevIn = orig;
-    }
     if (cfg.task === 'neural') {
       const S = Math.max(0.05, Math.min(1, cfg.strength ?? 0.35)); const orig = Buffer.from(f);
       const small = resizeRGBA(f, w, h, sdW, sdH);
@@ -454,10 +426,6 @@ async function runTranslate() {
         for (let j = 0; j < f.length; j += 4) { const m = mFull[j] / 255; for (let c = 0; c < 3; c++) f[j + c] = orig[j + c] * (1 - m) + f[j + c] * m; } }
       for (let j = 3; j < f.length; j += 4) f[j] = orig[j];
       if (det) facesFound += await restoreFaces(det, gfp, f, w, h, 0.75);
-      if (!isImage && cfg.temporal !== false && prevOut && prevIn) {
-        for (let j = 0; j < f.length; j += 4) { const dIn = Math.abs(orig[j] - prevIn[j]) + Math.abs(orig[j + 1] - prevIn[j + 1]) + Math.abs(orig[j + 2] - prevIn[j + 2]); const kk = dIn < 10 ? 0.6 : dIn < 28 ? 0.3 : 0.08; for (let c = 0; c < 3; c++) f[j + c] = f[j + c] * (1 - kk) + prevOut[j + c] * kk; }
-      }
-      prevOut = Buffer.from(f); prevIn = orig;
     }
     else if (cfg.task === 'upscale' || cfg.task === 'detail') { f = await esrgan(sess, f, w, h, scale, cfg.tile || 384); if (w * scale !== outW || h * scale !== outH) f = resizeRGBA(f, w * scale, h * scale, outW, outH); }
     else if (cfg.task === 'face') facesFound += await restoreFaces(det, gfp, f, w, h, cfg.strength ?? 1);
@@ -467,7 +435,7 @@ async function runTranslate() {
       p.stdin.end(f); await new Promise((r) => p.on('close', r));
     } else await wr.write(f);
     i++;
-    const el = (Date.now() - t0) / 1000; log('PROGRESS', (i / total).toFixed(4), `Frame ${i}/${total} · ${(i / el).toFixed(2)} fps · Rest ${Math.ceil((total - i) / Math.max(0.01, i / el))}s${cfg.task === 'face' || cfg.task === 'dlss5' || (cfg.task === 'neural' && det) ? ' · Gesichter ' + facesFound : ''}`);
+    const el = (Date.now() - t0) / 1000; log('PROGRESS', (i / total).toFixed(4), `Frame ${i}/${total} · ${(i / el).toFixed(2)} fps · Rest ${Math.ceil((total - i) / Math.max(0.01, i / el))}s${cfg.task === 'face' || (cfg.task === 'neural' && det) ? ' · Gesichter ' + facesFound : ''}`);
   }
   rd.kill();
   if (wr) await wr.end();

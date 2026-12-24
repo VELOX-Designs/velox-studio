@@ -27,14 +27,13 @@ export async function aiOnCanvas(cv, task, cfg, models, label) {
   return fileToCanvas(out);
 }
 export const AI = {
-  dlss5: (cv, s = 0.55) => aiOnCanvas(cv, 'dlss5', { strength: s, faces: true, detail: true, temporal: false, models: { sr: modelPath('span'), yoloface: modelPath('yoloface'), gfpgan: modelPath('gfpgan') } }, ['span', 'yoloface', 'gfpgan'], 'DLSS5'),
   upscale: (cv, f = 2, quality = false) => { const model = quality ? (f >= 4 ? 'esrgan_x4' : 'esrgan_x2') : 'span'; return aiOnCanvas(cv, 'upscale', { scale: quality ? (f >= 4 ? 4 : 2) : 4, outW: Math.min(16000, cv.width * f) & ~1, outH: Math.min(16000, cv.height * f) & ~1, models: { esrgan: modelPath(model) } }, [model], L('KI-Hochskalieren ×', 'AI upscale ×') + f); },
   faces: (cv) => aiOnCanvas(cv, 'face', { strength: 1, models: { yoloface: modelPath('yoloface'), gfpgan: modelPath('gfpgan') } }, ['yoloface', 'gfpgan'], L('Gesichter verbessern', 'Enhance faces')),
   bgremove: (cv) => aiOnCanvas(cv, 'bgremove', { matteKind: 'rmbg', models: { matte: modelPath('rmbg') } }, ['rmbg'], L('Hintergrund entfernen', 'Remove background')),
-  // generative: o = { prompt, strength, steps, mask (canvas, optional), faces }
+  // generative fill / remove: o = { prompt, strength, steps, mask (canvas, optional), faces }
   neural: async (cv, o) => {
     const extra = {};
     if (o.mask) extra.mask = await canvasToFile(o.mask, 'mask');
-    return aiOnCanvas(cv, 'neural', { prompt: o.prompt, negative: o.negative, strength: o.strength, steps: o.steps || 2, seed: o.seed ?? 42, faces: !!o.faces, detail: o.detail !== false, maxSide: o.maxSide || 1024, ...extra, models: { sd: modelPath('sdturbo'), sr: modelPath('span'), yoloface: modelPath('yoloface'), gfpgan: modelPath('gfpgan') } }, ['sdturbo', 'span', ...(o.faces ? ['yoloface', 'gfpgan'] : [])], o.label || 'Neural Rendering');
+    return aiOnCanvas(cv, 'neural', { prompt: o.prompt, negative: o.negative, strength: o.strength, steps: o.steps || 2, seed: o.seed ?? 42, faces: !!o.faces, detail: o.detail !== false, maxSide: o.maxSide || 1024, ...extra, models: { sd: modelPath('sdturbo'), sr: modelPath('span'), yoloface: modelPath('yoloface'), gfpgan: modelPath('gfpgan') } }, ['sdturbo', 'span', ...(o.faces ? ['yoloface', 'gfpgan'] : [])], o.label || L('Generatives Füllen', 'Generative fill'));
   },
 };

@@ -64,7 +64,7 @@ FFmpeg ist im Installer enthalten. KI-Modelle werden erst geladen, wenn du eine 
 | 🎥 **Shot-Analyse** | Kamerabewegung jedes Clips als Pfeil, doppelte Shots markiert, Shots abwechselnd sortieren (Schnittpunkte bleiben) |
 | 🥁 **Beat-Cutter** | Song analysieren → Schnitt auf jedem Beat, Takt, Kick oder dynamisch (schnell im Drop); Clips automatisch an die besten Stellen setzen oder eigenes Video an den Beats schneiden, Beat-Raster zum Einrasten |
 | ⚡ **Tempo & Audio** | Velocity/Speed-Ramps, KI-Zeitlupe, Stimm-Effekte, Mixer, Beat-Erkennung, Soundeffekte-Bibliothek |
-| 🧠 **KI (lokal)** | **Neural Rendering** (generativ realistischer, Stärke bis „GTA“), DLSS5, Hochskalieren, Gesichter, Hintergrund entfernen, Auto-Edit |
+| 🧠 **KI (lokal)** | Hochskalieren ×2/×4, Gesichter, Hintergrund entfernen, Auto-Edit |
 | 💬 **Animierte Untertitel** | Whisper hört zu, jedes Wort wird im Takt animiert – 10 TikTok-Stile (Pop, Box, Karaoke, Wort für Wort, Neon …), Stil jederzeit für alle änderbar |
 | 🙈 **Zensur & Tracking-Maske** | KI findet und verfolgt **jedes Gesicht** automatisch → verpixeln, weichzeichnen oder Balken; Objekte (Kennzeichen, Logos) per Rahmen verfolgen; Maske „nur Bereich zeigen / ausschneiden“ |
 | 📷 **Foto-Modus** | Ebenen, Auswahl, Pinsel, Stempel, Text, Filter + KI: generatives Füllen/Entfernen, Motiv auswählen |

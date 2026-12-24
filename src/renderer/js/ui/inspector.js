@@ -452,7 +452,6 @@ function aiPanel(c, lt) {
   const b = (label, cmd, args, cls = '') => el('button', { class: 'btn small block ' + cls, style: { marginBottom: '6px' }, onclick: () => run(cmd, args) }, label);
   const isVid = c.type === 'video' || c.type === 'image';
   return el('div', {},
-    isVid ? el('div', { style: { padding: '10px' } }, el('button', { class: 'nr-btn', onclick: () => run('neuralRender') }, el('span', { class: 'dlss-t' }, '✦ Neural Rendering'), el('span', { class: 'dlss-s' }, L('Generative KI – realistischer neu gemalt', 'Generative AI – repainted more realistically'))), el('button', { class: 'dlss-btn', onclick: () => run('dlss5') }, el('span', { class: 'dlss-t' }, '⚡ DLSS5'), el('span', { class: 'dlss-s' }, L('KI-Realismus mit Stärkestufen', 'AI realism with strength levels')))) : null,
     isVid ? section(L('Realismus (GPU)', 'Realism (GPU)'), [
       el('div', { class: 'muted', style: { fontSize: '11px', marginBottom: '6px' } }, L('VELOX Realism rekonstruiert Details, Licht, Tiefe und Farbe auf deiner eigenen Grafikkarte – funktioniert mit jeder GPU (AMD, NVIDIA, Intel).', 'VELOX Realism rebuilds detail, lighting, depth and color on your own GPU – works on any card.')),
       ...BUILTIN_PRESETS.filter((p) => p.kind === 'realism').map((p) => el('button', { class: 'btn small block', style: { marginBottom: '6px' }, onclick: () => run('applyPreset', { id: p.id }) }, '✨ ' + p.name)),

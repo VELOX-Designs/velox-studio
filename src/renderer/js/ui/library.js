@@ -445,8 +445,6 @@ function aiTab(body) {
   const sec = el('div', { class: 'lib-section' });
   const item = (icon, name, desc, cmd, args) => el('div', { class: 'list-item', onclick: () => run(cmd, args) }, el('span', { class: 'ic' }, icon), el('div', {}, el('div', {}, name), el('div', { class: 'muted', style: { fontSize: '11px' } }, desc)));
   sec.append(
-    el('button', { class: 'nr-btn', onclick: () => run('neuralRender') }, el('span', { class: 'dlss-t' }, '✦ Neural Rendering'), el('span', { class: 'dlss-s' }, L('Generative KI malt jedes Bild realistischer – Stärke einstellbar (auch GTA)', 'Generative AI repaints every frame more realistically – adjustable (incl. GTA)'))),
-    el('button', { class: 'dlss-btn', onclick: () => run('dlss5') }, el('span', { class: 'dlss-t' }, '⚡ DLSS5'), el('span', { class: 'dlss-s' }, L('KI-Realismus: Gesichter, Autos, Umgebung – Stärke einstellbar', 'AI realism: faces, cars, surroundings – adjustable strength'))),
     el('h4', {}, L('Automatisch editieren', 'Automatic editing')),
     item('🎼', L('Song auf Videolänge', 'Fit song to video'), L('Kürzt den Song unhörbar an Taktgrenzen, endet auf dem echten Schluss', 'Shortens the song inaudibly at bar lines, ends on the real ending'), 'remixDialog'),
     item('🎥', L('Shot-Analyse (Kamerabewegung)', 'Shot analysis (camera move)'), L('Pfeil pro Clip, doppelte Shots, abwechselnd sortieren', 'Arrow per clip, duplicate shots, alternate order'), 'shotsDialog'),

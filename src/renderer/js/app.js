@@ -47,8 +47,6 @@ async function boot() {
   await import('./ui/tidy.js');
   await import('./ai/tools.js');
   await import('./ai/neural.js');
-  await import('./ai/dlss5.js');
-  await import('./ai/neuralrender.js');
   await import('./ai/censor.js');
   await import('./ai/captions.js');
   await import('./ai/beatcut.js');

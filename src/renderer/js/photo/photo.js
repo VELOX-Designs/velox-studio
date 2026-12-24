@@ -1,7 +1,6 @@
 // VELOX Foto – Photoshop-style photo editor inside VELOX Studio.
 // Layers, selections (rect/ellipse/lasso/magic wand/AI subject), brush/eraser/clone/heal/fill/gradient,
-// text + shapes, crop/rotate/resize, GPU adjustments + all video filters/effects, AI (Neural Rendering, DLSS5,
-// upscaling, faces, background removal, generative fill).
+// text + shapes, crop/rotate/resize, GPU adjustments + all video filters/effects, AI (upscaling, faces, background removal, generative fill).
 import { el, $, bus, fileUrl, clamp } from '../core/util.js';
 import { L } from '../core/i18n.js';
 import { settings, paths } from '../core/settings.js';
@@ -13,7 +12,6 @@ import { doc, BLENDS, canvas, ctx2d, cloneCanvas, changed, newDoc, docFromImage,
   selRect, selPath, combineSel, invertSel, featherSel, growSel, selBounds, selOutline, maskBySel, floodMask, diffuseFill, resizeCanvas, rotateCanvas, flipCanvas, renderText, serialize, deserialize, layerIndex } from './doc.js';
 import { applyFx } from './gpufx.js';
 import { AI, fileToCanvas } from './photoai.js';
-import { NR_LEVELS, NR_SCENES, levelName } from '../ai/nrlevels.js';
 const { ipcRenderer } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -57,7 +55,6 @@ function build() {
     ...[[L('Datei', 'File'), fileMenu], [L('Bearbeiten', 'Edit'), editMenu], [L('Bild', 'Image'), imageMenu], [L('Ebene', 'Layer'), layerMenu], [L('Auswahl', 'Select'), selectMenu], ['KI', aiMenu]].map(([n, fn]) =>
       el('button', { class: 'ph-menu', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 2, fn()); } }, n)),
     el('div', { class: 'ph-drag' }),
-    el('button', { class: 'nr-btn small', onclick: () => neuralDialog() }, '✦ Neural Rendering'),
     el('button', { class: 'btn small', onclick: () => exportDialog() }, '⇩ ' + L('Exportieren', 'Export')),
     el('button', { class: 'btn small', title: L('Zum Video-Schnitt', 'Back to video editor'), onclick: () => closePhotoMode() }, '🎬 ' + L('Video-Modus', 'Video mode')),
     el('div', { class: 'win-buttons' }, ...[['min', '—'], ['max', '▢'], ['close', '✕']].map(([k, t]) => el('button', { onclick: () => ipcRenderer.send('win:' + k) }, t))));
@@ -305,7 +302,6 @@ function onKey(e) {
   if (c && k === '1') { const W = ui.cv.width / ui.dpr, H = ui.cv.height / ui.dpr; ui.view = { s: 1, ox: (W - doc.w) / 2, oy: (H - doc.h) / 2 }; draw(); return act(); }
   if (c && (k === '+' || k === '=')) { zoomAt(1.25, ui.cv.width / ui.dpr / 2, ui.cv.height / ui.dpr / 2); return act(); }
   if (c && k === '-') { zoomAt(0.8, ui.cv.width / ui.dpr / 2, ui.cv.height / ui.dpr / 2); return act(); }
-  if (c && e.shiftKey && k === 'n') { neuralDialog(); return act(); }
   if (c) return act();
   if (k === 'enter' && ui.cropRect) { applyCrop(); return act(); }
   if (k === 'escape') { if (ui.cropRect) { ui.cropRect = null; draw(); } else if (doc.sel) { pushUndo(L('Auswahl aufheben', 'Deselect')); doc.sel = null; changed('sel'); } return act(); }
@@ -417,8 +413,6 @@ function buildSide() {
   } else if (ui.tab === 'ai') {
     const big = (t, sub, fn, cls = '') => el('button', { class: 'ph-aibtn ' + cls, onclick: fn }, el('b', {}, t), el('span', {}, sub));
     body.append(
-      big('✦ Neural Rendering', L('KI malt das Bild realistischer – Gesichter, Autos, Umgebung. Stärke einstellbar (auch GTA).', 'AI repaints the image more realistically. Adjustable strength (incl. GTA).'), () => neuralDialog(), 'nr'),
-      big('⚡ DLSS5', L('Schnelle KI-Details + Gesichter, bleibt nah am Original', 'Fast AI detail + faces, stays close to the original'), () => aiLayer('dlss5')),
       big('🪄 ' + L('Generatives Füllen', 'Generative fill'), L('Auswahl machen → beschreiben, was dort sein soll', 'Make a selection → describe what should be there'), () => genFill(false)),
       big('🧽 ' + L('Generativ entfernen', 'Generative remove'), L('Auswahl um ein Objekt → KI füllt den Hintergrund', 'Select an object → AI fills the background'), () => genFill(true)),
       big('🧍 ' + L('Motiv auswählen', 'Select subject'), L('KI erkennt Person/Auto/Objekt als Auswahl', 'AI turns the subject into a selection'), selectSubject),
@@ -432,13 +426,11 @@ function buildSide() {
 async function aiTarget() { const l = doc.layer; if (!l) throw new Error(L('Keine Ebene', 'No layer')); normalizeLayer(l); return l; }
 async function aiLayer(kind) {
   try {
-    const l = await aiTarget(); let res;
-    if (kind === 'dlss5') { const s = await levelPick('DLSS5', [['Natürlich', 0.3], ['GTA', 0.55], ['Stark', 0.8], ['Ultra', 1]], 1); if (s == null) return; res = await AI.dlss5(l.cv, s); }
-    else res = await AI[kind](l.cv);
+    const l = await aiTarget(); let res = await AI[kind](l.cv);
     if (!res) return;
     if (res.width !== doc.w || res.height !== doc.h) res = resizeCanvas(res, doc.w, doc.h);
     if (kind === 'bgremove') { beginPixelEdit(l, L('Hintergrund entfernen', 'Remove background')); l.cv = doc.sel ? mixSel(l.cv, res) : res; changed('doc'); }
-    else structural(kind === 'dlss5' ? 'DLSS5' : L('Gesichter', 'Faces'), () => addLayer((kind === 'dlss5' ? 'DLSS5' : L('Gesichter', 'Faces')) + ' · ' + l.name, doc.sel ? maskBySel(res) : res));
+    else structural(L('Gesichter', 'Faces'), () => addLayer(L('Gesichter', 'Faces') + ' · ' + l.name, doc.sel ? maskBySel(res) : res));
     toast(L('Fertig – als neue Ebene (Deckkraft regelbar)', 'Done – added as new layer'), 'ok');
   } catch (e) { toast(e.message, 'err', 8000); }
 }
@@ -461,36 +453,7 @@ function levelPick(title, opts, def) {
   return new Promise((res) => { let v = opts[def][1]; const chips = el('div', { class: 'chips' }); const drawC = () => { chips.innerHTML = ''; opts.forEach(([n, x]) => chips.append(el('span', { class: 'chip' + (x === v ? ' on' : ''), style: { padding: '6px 16px' }, onclick: () => { v = x; drawC(); } }, n))); }; drawC();
     modal({ title, body: chips, buttons: [{ label: L('Abbrechen', 'Cancel'), value: null }, { label: L('Start', 'Start'), cls: 'primary', value: 1 }], onClose: (r) => res(r ? v : null) }); });
 }
-// Neural Rendering (generative img2img), whole image or selection
-export async function neuralDialog() {
-  const l = doc.layer; if (!l) return;
-  const o = { s: NR_LEVELS[1].s, level: 'gta', scene: 'all', prompt: '', faces: true, newLayer: true };
-  const lvl = el('div', { class: 'chips' }), scn = el('div', { class: 'chips' }); const hint = el('div', { class: 'muted', style: { fontSize: '11.5px', minHeight: '16px' } });
-  const val = el('b', { class: 'tc' }); const sl = el('input', { type: 'range', min: 0.05, max: 0.5, step: 0.01, value: o.s, style: { flex: 1 } });
-  const drawL = () => { lvl.innerHTML = ''; NR_LEVELS.forEach((x) => lvl.append(el('span', { class: 'chip' + (o.level === x.id ? ' on' : ''), style: { padding: '6px 14px', fontSize: '13px' }, onclick: () => { o.level = x.id; o.s = x.s; sl.value = x.s; hint.textContent = L(x.hint.de, x.hint.en); drawL(); } }, levelName(x)))); val.textContent = Math.round((o.s / 0.5) * 100) + '%'; };
-  const drawS = () => { scn.innerHTML = ''; NR_SCENES.forEach((x) => scn.append(el('span', { class: 'chip' + (o.scene === x.id ? ' on' : ''), onclick: () => { o.scene = x.id; drawS(); } }, L(x.name.de, x.name.en)))); };
-  sl.oninput = () => { o.s = +sl.value; o.level = 'custom'; hint.textContent = L('Eigene Stärke', 'Custom strength'); drawL(); };
-  hint.textContent = L(NR_LEVELS[1].hint.de, NR_LEVELS[1].hint.en); drawL(); drawS();
-  const pr = el('input', { type: 'text', placeholder: L('Optional: was genau? z. B. „nasse Straße, Regen“', 'Optional: what exactly? e.g. "wet street, rain"'), style: { width: '100%' } }); pr.oninput = () => (o.prompt = pr.value);
-  const cb = (k, t) => { const i = el('input', { type: 'checkbox', checked: o[k] }); i.onchange = () => (o[k] = i.checked); return el('label', { class: 'chip' }, i, ' ' + t); };
-  const body = el('div', { style: { width: '560px' } },
-    el('div', { class: 'muted', style: { marginBottom: '10px' } }, L('Generative KI (lokal auf deiner Grafikkarte) malt das Bild neu – echte Hauttexturen, Lack, Asphalt, Licht. ', 'Generative AI (local on your GPU) repaints the image – real skin, paint, asphalt, light. ') + (doc.sel ? L('Nur die Auswahl wird verändert.', 'Only the selection is changed.') : '')),
-    el('div', { class: 'row' }, el('b', {}, L('Stärke', 'Strength')), lvl, el('span', { class: 'spacer' }), val), el('div', { class: 'row' }, sl), hint,
-    el('div', { class: 'row', style: { marginTop: '8px' } }, el('b', {}, L('Was?', 'What?')), scn), pr,
-    el('div', { class: 'chips', style: { marginTop: '8px' } }, cb('faces', L('Gesichter extra scharf', 'Extra sharp faces')), cb('newLayer', L('Als neue Ebene', 'As new layer'))));
-  modal({ title: '✦ Neural Rendering', body, width: 600, buttons: [{ label: L('Abbrechen', 'Cancel'), value: null }, { label: L('Rendern', 'Render'), cls: 'primary', onClick: () => { setTimeout(() => runNeural(o), 30); } }] });
-}
-async function runNeural(o) {
-  try {
-    const l = await aiTarget(); const scene = NR_SCENES.find((x) => x.id === o.scene) || NR_SCENES[0];
-    const res = await AI.neural(l.cv, { prompt: (o.prompt ? o.prompt + ', ' : '') + scene.p, strength: o.s, faces: o.faces, mask: doc.sel || null, maxSide: 1024, label: 'Neural Rendering' });
-    if (!res) return;
-    const r = res.width !== doc.w || res.height !== doc.h ? resizeCanvas(res, doc.w, doc.h) : res;
-    if (o.newLayer) structural('Neural Rendering', () => addLayer('Neural Rendering · ' + l.name, doc.sel ? maskBySel(r) : r));
-    else { beginPixelEdit(l, 'Neural Rendering'); l.cv = doc.sel ? mixSel(l.cv, r) : r; changed('doc'); }
-    toast(L('Neural Rendering fertig – Deckkraft der Ebene regelt die Stärke', 'Neural Rendering done – layer opacity controls the strength'), 'ok', 5000);
-  } catch (e) { toast(e.message, 'err', 9000); }
-}
+// generative fill / remove inside the selection
 async function genFill(remove) {
   if (!doc.sel) { toast(L('Erst einen Bereich auswählen (Lasso / Rechteck / Pinsel-Auswahl)', 'Select an area first'), 'err', 5000); setTool('lasso'); return; }
   let prompt = '';
@@ -671,8 +634,7 @@ function selectMenu() {
     { label: L('Ebenen-Inhalt auswählen', 'Select layer pixels'), action: () => { const l = doc.layer; if (!l) return; const m = layerInDoc(l); const g = ctx2d(m); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#fff'; g.fillRect(0, 0, doc.w, doc.h); pushUndo('Sel'); doc.sel = m; changed('sel'); } }];
 }
 function aiMenu() {
-  return [{ label: '✦ Neural Rendering…   Strg+Umschalt+N', action: neuralDialog }, { label: '⚡ DLSS5…', action: () => aiLayer('dlss5') }, '-',
-    { label: L('Generatives Füllen…', 'Generative fill…'), action: () => genFill(false) }, { label: L('Generativ entfernen', 'Generative remove'), action: () => genFill(true) }, '-',
+  return [{ label: L('Generatives Füllen…', 'Generative fill…'), action: () => genFill(false) }, { label: L('Generativ entfernen', 'Generative remove'), action: () => genFill(true) }, '-',
     { label: L('Motiv auswählen', 'Select subject'), action: selectSubject }, { label: L('Hintergrund entfernen', 'Remove background'), action: () => aiLayer('bgremove') }, { label: L('Gesichter verbessern', 'Enhance faces'), action: () => aiLayer('faces') },
     { label: L('KI-Hochskalieren…', 'AI upscale…'), action: upscaleDoc }];
 }

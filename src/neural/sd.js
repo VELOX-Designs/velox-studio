@@ -1,4 +1,4 @@
-// VELOX Neural Rendering – SD-Turbo (ONNX, fp16, DirectML) img2img + inpainting, single-pass (no CFG).
+// VELOX generative fill – SD-Turbo (ONNX, fp16, DirectML) img2img + inpainting, single-pass (no CFG).
 // Used by worker.js for photos and video frames.
 const fs = require('fs');
 const path = require('path');
